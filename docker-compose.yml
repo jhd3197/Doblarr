@@ -23,3 +23,19 @@ services:
       - ./data:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # Optional: Marcarr next to Doblarr (media analysis; see marcarr: in the config).
+  # Point Doblarr at http://marcarr:7470 and set marcarr.api_key to Marcarr's key.
+  # This image does not ship the Marcarr client yet (requirements.txt holds core
+  # dependencies only); run `pip install "marcarr>=0.2,<0.3"` in a derived image.
+  # marcarr:
+  #   image: ghcr.io/jhd3197/marcarr:latest
+  #   container_name: marcarr
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./marcarr-config:/config
+  #     - /path/to/media:/data:ro
+  #   environment:
+  #     # Docker service names pass Marcarr's Host check; list any public domain
+  #     # or IP you call it by (comma-separated), or it answers HTTP 421.
+  #     - MARCARR_ALLOWED_HOSTS=marcarr
