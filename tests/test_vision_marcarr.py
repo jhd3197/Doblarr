@@ -133,7 +133,8 @@ def test_marcarr_scenes_are_held_to_our_own_lines_and_keep_hand_corrections(upst
 
 def _job(tmp_path):
     video = tmp_path / "Harbor Lights S01E02.mkv"
-    video.write_bytes(b"picture")
+    if not video.exists():    # rewriting it would move its mtime, and so the request
+        video.write_bytes(b"picture")
     return SimpleNamespace(metrics={"identity": {"content_key": KEY}}, source_lang="ja",
                            input_file=video, kind="dub", segments=[])
 
