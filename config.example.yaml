@@ -88,6 +88,7 @@ voicestudio:
 marcarr:
   url: ""                       # e.g. http://127.0.0.1:7470; empty leaves it unused
   api_key: ""                   # required with a url; or env DOBLARR_MARCARR_API_KEY
+  use_for_vision: false         # read shots and scenes from Marcarr; falls back to local analysis
 
 # Translation
 translate:

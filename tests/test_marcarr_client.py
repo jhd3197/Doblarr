@@ -91,7 +91,7 @@ def test_services_builds_it_from_config(marcarr, tmp_path):
 
 def test_api_key_is_a_secret(tmp_path, monkeypatch):
     cfg = Config.load(tmp_path / "config.yaml")
-    assert cfg["marcarr"] == {"url": "", "api_key": ""}
+    assert cfg["marcarr"] == {"url": "", "api_key": "", "use_for_vision": False}
     cfg.apply_and_save({"marcarr": {"url": "http://m:7470", "api_key": "mk_harbor"}})
     assert cfg.as_dict(redact_secrets=True)["marcarr"]["api_key"] == SECRET_SENTINEL
     # A redacted round-trip keeps the key; a moved URL drops it.
@@ -114,4 +114,5 @@ def test_config_route_redacts_the_key(client_factory):
     assert r.status_code == 200
     assert "mk_harbor" not in r.text
     body = c.get("/api/config", headers=headers).json()
-    assert body["marcarr"] == {"url": "http://m:7470", "api_key": SECRET_SENTINEL}
+    assert body["marcarr"] == {"url": "http://m:7470", "api_key": SECRET_SENTINEL,
+                               "use_for_vision": False}
