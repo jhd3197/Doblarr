@@ -49,6 +49,13 @@ compute:
   release_after_stage: true     # free GPU memory after each stage so voicebox has room
   log_memory: true              # log allocated/reserved GPU memory around each stage
 
+# Marcarr (optional media analysis). In the same compose project, use its service
+# name; a single-label name like "marcarr" passes Marcarr's Host check. A public
+# domain or IP must be listed in MARCARR_ALLOWED_HOSTS on the Marcarr container.
+# marcarr:
+#   url: http://marcarr:7470
+#   api_key: ""                 # Marcarr's key; required, the container is not loopback
+
 translate:
   # The episode's own dub in the target language, when the file has one:
   # follow its names and phrasing (follow), borrow phrasing only (suggest), or off.

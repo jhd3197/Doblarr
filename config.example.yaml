@@ -89,6 +89,10 @@ marcarr:
   url: ""                       # e.g. http://127.0.0.1:7470; empty leaves it unused
   api_key: ""                   # required with a url; or env DOBLARR_MARCARR_API_KEY
   use_for_vision: false         # read shots and scenes from Marcarr; falls back to local analysis
+  # Sent as the X-Api-Key header on every call (never as ?apikey=, which Marcarr
+  # refuses). Marcarr asks for a key from any caller that is not on loopback.
+  # Reaching Marcarr by a public domain or IP? List that name in
+  # MARCARR_ALLOWED_HOSTS on the Marcarr side, or it answers HTTP 421.
 
 # Translation
 translate:
