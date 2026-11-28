@@ -22,6 +22,7 @@ from .events import EventBus
 from .jobs import JobStore, Worker, import_legacy_json
 from .library_service import LibraryService
 from .logging_setup import attach_log_stream
+from .marcarr_app import Registrar
 from .routes import adaptive as adaptive_routes
 from .routes import analysis as analysis_routes
 from .routes import audio_languages as audio_language_routes
@@ -79,12 +80,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                     events=bus, services=services)
     library = LibraryService(config, db, bus, services)
     scheduler = Scheduler(config, library.scan_and_label, events=bus)
+    registrar = Registrar(config)   # tells Marcarr, when configured, that Doblarr uses it
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         worker.start()
         scheduler.start()
+        registrar.start()   # returns at once; the call to Marcarr runs on its own thread
         yield
+        registrar.stop()
         scheduler.stop()
         worker.stop()
         for thread in (scheduler, worker):
@@ -102,6 +106,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.state.events = bus
     app.state.services = services
     app.state.library = library
+    app.state.marcarr = registrar
 
     @app.exception_handler(DoblarrError)
     async def doblarr_error_handler(request: Request, exc: DoblarrError):
@@ -170,7 +175,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             stream(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    api.include_router(configuration_routes.build_router(config, library, services))
+    api.include_router(configuration_routes.build_router(config, library, services, registrar))
     api.include_router(library_routes.build_router(config, library, services, worker))
     api.include_router(audio_language_routes.build_router(config, library, services, worker))
     api.include_router(language_routes.build_router())

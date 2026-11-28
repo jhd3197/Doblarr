@@ -151,3 +151,20 @@ test('the Hardware tab shows the probe and offers its devices', async ({ page })
   await expect(page.locator('#workerStatus')).toHaveText('worker online · cuda:0');
   expect(errors).toEqual([]);
 });
+
+test('the Marcarr group shows the registration status read-only', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.route('**/api/marcarr/status', route => route.fulfill({ json: {
+    configured: true, registered: true, error: '', needs: ['shots', 'scenes'],
+    modules: {
+      shots: { status: 'available', enabled: true, state: 'on', detail: 'On in Settings', install: '' },
+      scenes: { status: 'available', enabled: false, state: 'forced_off', detail: 'Turned off in Settings', install: '' },
+    } } }));
+  await page.goto('/settings/connections');
+  const status = page.locator('#marcarrStatus');
+  await expect(status).toContainText('Registered with Marcarr.');
+  await expect(status).toContainText('shots: on');
+  await expect(status).toContainText('scenes: forced_off. Turned off in Settings');
+  await expect(status.locator('input, button')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

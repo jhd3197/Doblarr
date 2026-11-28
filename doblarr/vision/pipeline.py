@@ -62,7 +62,8 @@ def run(job, work: Path, config, *, db=None, cancel=None, progress=None) -> dict
 
     # -- shots -------------------------------------------------------------
     started = time.perf_counter()
-    remote = marcarr.shots(config, ident, video)    # None: off, or Marcarr has no answer
+    # None: off, or Marcarr has no answer (`fallback` says why)
+    remote, fallback = marcarr.read(config, ident, video)
     if remote is not None:
         shot_request = digest([stamp(video), remote["method"], remote["shots"],
                                remote.get("scenes"), VERSION])[:16]
@@ -73,11 +74,14 @@ def run(job, work: Path, config, *, db=None, cancel=None, progress=None) -> dict
             shot_data = saved["shots"]
         else:
             shot_data = {**media.shots(video, cancel=cancel), "request": shot_request}
+        shot_data = {k: v for k, v in shot_data.items() if k != "marcarr"}
+        if fallback:
+            shot_data["marcarr"] = {"used": False, "reason": fallback}
     result["shots"] = shot_data
     timings["shots"] = time.perf_counter() - started
     _record(db, ident, language, "shots", "done", inputs=shot_request,
             metrics={"shots": len(shot_data["shots"]), "seconds": round(timings["shots"], 1),
-                     "method": shot_data["method"]})
+                     "method": shot_data["method"], **_source_note(shot_data)})
 
     # -- faces -------------------------------------------------------------
     backend = faces.load(config, section.get("domain", "auto"))
@@ -210,6 +214,13 @@ def run(job, work: Path, config, *, db=None, cancel=None, progress=None) -> dict
     job.metrics["visual"] = {"path": str(out_path), "timings": result["timings"],
                              "decisions": states}
     return result
+
+
+def _source_note(shot_data: dict) -> dict:
+    """For the shots stage record: why Marcarr was not used, or not for scenes."""
+    source = shot_data.get("marcarr") or {}
+    note = source.get("reason") or source.get("scenes")
+    return {"marcarr": note} if note else {}
 
 
 def _scenes(shot_data: dict, line_rows: list[dict], duration: float,

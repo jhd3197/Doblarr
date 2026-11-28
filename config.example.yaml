@@ -88,11 +88,18 @@ voicestudio:
 marcarr:
   url: ""                       # e.g. http://127.0.0.1:7470; empty leaves it unused
   api_key: ""                   # required with a url; or env DOBLARR_MARCARR_API_KEY
+  register_key: ""              # optional key with only Marcarr's "apps:register" scope; empty
+                                # uses api_key. Or env DOBLARR_MARCARR_REGISTER_KEY
   use_for_vision: false         # read shots and scenes from Marcarr; falls back to local analysis
   # Sent as the X-Api-Key header on every call (never as ?apikey=, which Marcarr
   # refuses). Marcarr asks for a key from any caller that is not on loopback.
   # Reaching Marcarr by a public domain or IP? List that name in
   # MARCARR_ALLOWED_HOSTS on the Marcarr side, or it answers HTTP 421.
+  # With a url and a key, Doblarr registers itself with Marcarr at start (it shows
+  # under Settings > Connected apps there) and again every 6 hours. The key needs
+  # the "apps:register" scope. With use_for_vision on it also says it needs the
+  # shots and scenes modules, which turns them on in Marcarr and analyses the
+  # library for them. Doblarr starts and runs the same when Marcarr is down.
 
 # Translation
 translate:
