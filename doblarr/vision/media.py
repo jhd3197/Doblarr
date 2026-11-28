@@ -106,16 +106,21 @@ def shots(path: Path, threshold: float = SCENE_THRESHOLD, cancel=None) -> dict:
             if score and time is not None:
                 cuts.append((time, float(score.group(1))))
                 time = None
-    boundaries = [0.0]
-    for t, _score in sorted(cuts):
-        if t - boundaries[-1] >= MIN_SHOT:
-            boundaries.append(round(t, 3))
-    end = info["duration"] or (boundaries[-1] + 1.0)
-    rows = [{"id": f"shot-{i:04d}", "start": a, "end": round(b, 3)}
-            for i, (a, b) in enumerate(zip(boundaries, [*boundaries[1:], end], strict=True))
-            if b > a]
+    rows = shot_rows([t for t, _score in cuts], info["duration"])
     return {"method": method, "threshold": threshold, "shots": rows, "video": info,
             "cuts": len(rows) - 1}
+
+
+def shot_rows(cuts: list[float], duration: float) -> list[dict]:
+    """Cut times → shots [{id, start, end}] from 0 to the end, flashes merged."""
+    boundaries = [0.0]
+    for t in sorted(cuts):
+        if t - boundaries[-1] >= MIN_SHOT:
+            boundaries.append(round(t, 3))
+    end = duration or (boundaries[-1] + 1.0)
+    return [{"id": f"shot-{i:04d}", "start": a, "end": round(b, 3)}
+            for i, (a, b) in enumerate(zip(boundaries, [*boundaries[1:], end], strict=True))
+            if b > a]
 
 
 def _pyscenedetect(path: Path) -> list[tuple[float, float]]:

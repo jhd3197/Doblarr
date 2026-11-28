@@ -20,7 +20,7 @@ from typing import Any
 
 from .. import identity, snapshots
 from ..artifacts import digest, read_json, stamp
-from . import active, association, capability, faces, media, references, scenes, tracks
+from . import active, association, capability, faces, marcarr, media, references, scenes, tracks
 
 log = logging.getLogger("doblarr.vision.pipeline")
 
@@ -62,11 +62,17 @@ def run(job, work: Path, config, *, db=None, cancel=None, progress=None) -> dict
 
     # -- shots -------------------------------------------------------------
     started = time.perf_counter()
-    shot_request = digest([stamp(video), media.SCENE_THRESHOLD, VERSION])[:16]
-    if (saved.get("shots") or {}).get("request") == shot_request:
-        shot_data = saved["shots"]
+    remote = marcarr.shots(config, ident, video)    # None: off, or Marcarr has no answer
+    if remote is not None:
+        shot_request = digest([stamp(video), remote["method"], remote["shots"],
+                               remote.get("scenes"), VERSION])[:16]
+        shot_data = {**remote, "request": shot_request}
     else:
-        shot_data = {**media.shots(video, cancel=cancel), "request": shot_request}
+        shot_request = digest([stamp(video), media.SCENE_THRESHOLD, VERSION])[:16]
+        if (saved.get("shots") or {}).get("request") == shot_request:
+            shot_data = saved["shots"]
+        else:
+            shot_data = {**media.shots(video, cancel=cancel), "request": shot_request}
     result["shots"] = shot_data
     timings["shots"] = time.perf_counter() - started
     _record(db, ident, language, "shots", "done", inputs=shot_request,
@@ -182,7 +188,7 @@ def run(job, work: Path, config, *, db=None, cancel=None, progress=None) -> dict
     # -- scenes and association --------------------------------------------
     line_rows = [{"cue": s.cue_id, "start": s.start, "end": s.end} for s in job.segments]
     manual_scenes = scenes.corrections(db, revision_id) if db is not None else None
-    scene_rows = scenes.group(shot_data["shots"], line_rows, duration, manual_scenes)
+    scene_rows = _scenes(shot_data, line_rows, duration, manual_scenes)
     result["scenes"] = scene_rows
     _record(db, ident, language, "scenes", "done",
             inputs=[shot_request, [r["cue"] for r in line_rows]],
@@ -204,6 +210,15 @@ def run(job, work: Path, config, *, db=None, cancel=None, progress=None) -> dict
     job.metrics["visual"] = {"path": str(out_path), "timings": result["timings"],
                              "decisions": states}
     return result
+
+
+def _scenes(shot_data: dict, line_rows: list[dict], duration: float,
+            manual: dict | None) -> list[dict]:
+    """Marcarr's scene boundaries when the shots came with them, else our grouping."""
+    if shot_data.get("scenes"):
+        return scenes.from_cuts(shot_data["scenes"], shot_data["shots"], line_rows, duration,
+                                manual)
+    return scenes.group(shot_data["shots"], line_rows, duration, manual)
 
 
 def associate(db, job, ident: dict, track_rows: list[dict], speaking: dict, shot_rows: list,
@@ -267,8 +282,8 @@ def refresh(db, job, visual_file: Path, config) -> dict:
                                                                            0.55)))
     line_rows = [{"cue": s.cue_id, "start": s.start, "end": s.end} for s in job.segments]
     duration = saved["shots"]["video"].get("duration") or 0.0
-    scene_rows = scenes.group(saved["shots"]["shots"], line_rows, duration,
-                              scenes.corrections(db, revision_id))
+    scene_rows = _scenes(saved["shots"], line_rows, duration,
+                         scenes.corrections(db, revision_id))
     saved["tracks"] = corrected
     saved["scenes"] = scene_rows
     saved["associations"] = associate(db, job, ident, corrected,
