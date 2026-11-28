@@ -44,8 +44,13 @@ emotion = [
 ]
 # Optional: read shots, scenes and faces from a running Marcarr (doblarr/clients/marcarr.py).
 # The plain package is the typed client: no numpy, Pillow or media models.
+# Pinned to the commit on Marcarr's dev branch that adds app registration
+# (marcarr.client.register_app); a commit installs the same code every time,
+# a branch does not.
+# TODO: switch to "marcarr>=0.3,<0.4" once 0.3.0 is on PyPI (PyPI refuses
+# uploads whose metadata has a direct URL, so a release cannot ship this pin).
 marcarr = [
-    "marcarr>=0.2,<0.3",
+    "marcarr @ git+https://github.com/jhd3197/marcarr@4f87ef4",
 ]
 dev = [
     "pytest>=8",
