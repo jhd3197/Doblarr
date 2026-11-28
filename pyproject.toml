@@ -42,6 +42,11 @@ vision = [
 emotion = [
     "funasr>=1.2",
 ]
+# Optional: read shots, scenes and faces from a running Marcarr (doblarr/clients/marcarr.py).
+# The plain package is the typed client: no numpy, Pillow or media models.
+marcarr = [
+    "marcarr>=0.2,<0.3",
+]
 dev = [
     "pytest>=8",
     "pytest-cov>=5",
