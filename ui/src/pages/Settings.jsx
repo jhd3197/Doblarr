@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, redirect, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { configQuery, ensure, hardwareQuery, languagesQuery, queryClient } from '../lib/queries.js';
+import { configQuery, ensure, hardwareQuery, languagesQuery, marcarrQuery, queryClient } from '../lib/queries.js';
 import { api } from '../lib/api.js';
 import { applyDeviceOptions, FIELD_BY_KEY, isBoolField, TABS } from '../lib/settings-model.js';
 import { hardwareDetails } from '../lib/hardware.js';
@@ -33,7 +33,26 @@ function HardwareInfo() {
     </div>
   );
 }
-const INFO = { hardware: HardwareInfo };
+
+// Read-only: whether Doblarr is registered with Marcarr and which modules it needs run there.
+function MarcarrInfo() {
+  const { data: st } = useQuery(marcarrQuery);
+  if (!st) return <div className="m hw-info">Status unavailable.</div>;
+  const head = !st.configured ? 'Not configured.'
+    : st.registered ? `Registered with Marcarr${st.needs.length ? '' : '; no modules needed'}.`
+      : 'Not registered yet.';
+  return (
+    <div className="m hw-info" id="marcarrStatus">
+      <div>{head}</div>
+      {st.error && <div>Last error: {st.error}</div>}
+      {Object.entries(st.modules || {}).map(([name, m]) => (
+        <div key={name}>{name}: {m.enabled ? 'on' : (m.state || m.status)}
+          {!m.enabled && m.detail ? `. ${m.detail}` : ''}{m.install ? ` (${m.install})` : ''}</div>
+      ))}
+    </div>
+  );
+}
+const INFO = { hardware: HardwareInfo, marcarr: MarcarrInfo };
 
 function Field({ field, value, showKeys, onChange }) {
   if (field.t === 'info') {
@@ -116,6 +135,7 @@ export function Settings() {
       const data = await api('config', { method: 'POST', json: payload });
       queryClient.setQueryData(['config'], data.config);
       queryClient.invalidateQueries({ queryKey: ['library'] });  // connect.* may have changed
+      queryClient.invalidateQueries({ queryKey: ['marcarr'] });  // registers again on a new URL or key
       setVals({});
       setStatus('Saved ✓');
     } catch (err) {

@@ -82,6 +82,10 @@ def offline_dependencies():
         patch.delenv("CLAUDE_API_KEY", raising=False)
         patch.setitem(sys.modules, "demucs", None)
         patch.setitem(sys.modules, "demucs.separate", None)
+        # As in CI, where the marcarr extra is not installed: a test that saves a
+        # Marcarr URL must not leave a thread retrying a registration. Marcarr
+        # tests put their own stand-in package in its place.
+        patch.setitem(sys.modules, "marcarr", None)
         # Device choice must not depend on this machine's GPU: no torch, and
         # CTranslate2 (which can see a GPU next to a CPU torch) sees none.
         # Tests that need a GPU install a fake torch of their own.

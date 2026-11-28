@@ -33,18 +33,19 @@ SECRET_KEYS = {
     "connect.radarr_api_key", "connect.sonarr_api_key", "connect.plex_token",
     "web.api_key", "notify.discord_webhook", "voicestudio.api_key",
     "research.opensubtitles_api_key", "research.tmdb_api_key", "marcarr.api_key",
+    "marcarr.register_key",
 }
 SECRET_SENTINEL = "••••••"
 
-# Each service URL and the secret Doblarr sends to it. A changed URL without a
+# Each service URL and the secrets Doblarr sends to it. A changed URL without a
 # new secret drops the stored one, so editing a URL cannot send a saved key to
 # another server.
 URL_SECRETS = {
-    "connect.radarr_url": "connect.radarr_api_key",
-    "connect.sonarr_url": "connect.sonarr_api_key",
-    "connect.plex_url": "connect.plex_token",
-    "voicestudio.base_url": "voicestudio.api_key",
-    "marcarr.url": "marcarr.api_key",
+    "connect.radarr_url": ("connect.radarr_api_key",),
+    "connect.sonarr_url": ("connect.sonarr_api_key",),
+    "connect.plex_url": ("connect.plex_token",),
+    "voicestudio.base_url": ("voicestudio.api_key",),
+    "marcarr.url": ("marcarr.api_key", "marcarr.register_key"),
 }
 
 # Environment variables that override the matching YAML value when set
@@ -55,6 +56,7 @@ ENV_OVERRIDES = {
     "DOBLARR_PLEX_TOKEN": ("connect", "plex_token"),
     "DOBLARR_VOICESTUDIO_API_KEY": ("voicestudio", "api_key"),
     "DOBLARR_MARCARR_API_KEY": ("marcarr", "api_key"),
+    "DOBLARR_MARCARR_REGISTER_KEY": ("marcarr", "register_key"),
 }
 
 
@@ -173,17 +175,18 @@ def _dotted(data: dict, dotted: str) -> Any:
 def _drop_secrets_for_moved_urls(current: dict, changes: dict) -> dict:
     """Blank the secret of every service whose URL `changes` moves elsewhere."""
     out = copy.deepcopy(changes)
-    for url_key, secret_key in URL_SECRETS.items():
+    for url_key, secret_keys in URL_SECRETS.items():
         new_url = _dotted(changes, url_key)
         if new_url is None or new_url == _dotted(current, url_key):
             continue
-        if _dotted(changes, secret_key) not in (None, SECRET_SENTINEL):
-            continue        # a new secret arrived with the new URL
-        section, key = secret_key.split(".")
-        out.setdefault(section, {})[key] = ""
-        if _dotted(current, secret_key):
-            log.warning("config: %s changed, so the saved %s was cleared; enter it again",
-                        url_key, secret_key)
+        for secret_key in secret_keys:
+            if _dotted(changes, secret_key) not in (None, SECRET_SENTINEL):
+                continue        # a new secret arrived with the new URL
+            section, key = secret_key.split(".")
+            out.setdefault(section, {})[key] = ""
+            if _dotted(current, secret_key):
+                log.warning("config: %s changed, so the saved %s was cleared; enter it again",
+                            url_key, secret_key)
     return out
 
 

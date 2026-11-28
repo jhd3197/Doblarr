@@ -9,11 +9,12 @@ from .. import hardware, treatments
 from ..config import Config
 from ..errors import DoblarrError
 from ..library_service import LibraryService
+from ..marcarr_app import Registrar
 from ..services import Services
 
 
 def build_router(config: Config, library: LibraryService,
-                 services: Services) -> APIRouter:
+                 services: Services, registrar: Registrar) -> APIRouter:
     api = APIRouter()
 
     @api.get("/api/config")
@@ -47,6 +48,12 @@ def build_router(config: Config, library: LibraryService,
         report = hardware.refresh() if refresh else hardware.probe()
         return {**report, "memory": hardware.live_memory()}
 
+    @api.get("/api/marcarr/status")
+    def marcarr_status():
+        """Whether Doblarr is registered with Marcarr, the last error, and what
+        Marcarr said about each module Doblarr needs."""
+        return registrar.status()
+
     @api.post("/api/config")
     def post_config(changes: dict[str, Any]):
         try:
@@ -55,6 +62,7 @@ def build_router(config: Config, library: LibraryService,
             raise DoblarrError(f"could not write {config.path}: {exc}") from exc
         library.clear()    # connection/discovery settings may have changed
         services.invalidate()  # rebuild clients with the new keys/URLs
+        registrar.start()      # registers again when Marcarr's URL, key or needs changed
         return {"ok": True, "saved_to": str(config.path),
                 "config": config.as_dict(redact_secrets=True)}
 
