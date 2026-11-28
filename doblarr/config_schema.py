@@ -91,6 +91,7 @@ class VoiceStudioModel(_Section):
 class MarcarrModel(_Section):
     url: str = ""                # empty: Marcarr is not used
     api_key: str = ""            # always sent; Marcarr asks for it off loopback
+    use_for_vision: bool = False  # shots and scenes come from Marcarr when it has them
 
 
 class VoiceboxModel(_Section):
