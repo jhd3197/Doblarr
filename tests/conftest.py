@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 # suite needs no Node build of the real UI (ui/dist). Set before the import.
 os.environ.setdefault("DOBLARR_UI_DIR", str(Path(__file__).parent / "fixtures" / "web"))
 
-from doblarr import hardware  # noqa: E402
+from doblarr import hardware, marcarr_app  # noqa: E402
 from doblarr.clients.base import ArrClient  # noqa: E402
 from doblarr.config import Config  # noqa: E402
 from doblarr.server import create_app  # noqa: E402
@@ -60,6 +60,15 @@ def restore_logging():
 
 
 @pytest.fixture(autouse=True)
+def stop_marcarr_registration():
+    """A test that saves a Marcarr URL starts a registration thread; it must not
+    go on retrying (and logging) under the tests that follow."""
+    yield
+    if marcarr_app._active is not None:
+        marcarr_app._active.stop()
+
+
+@pytest.fixture(autouse=True)
 def run_in_tmp_path(tmp_path, monkeypatch):
     """Run each test from its own directory, so a config loaded from a relative
     path (whose default work_dir is ./work) never writes into the repo."""
@@ -82,10 +91,6 @@ def offline_dependencies():
         patch.delenv("CLAUDE_API_KEY", raising=False)
         patch.setitem(sys.modules, "demucs", None)
         patch.setitem(sys.modules, "demucs.separate", None)
-        # As in CI, where the marcarr extra is not installed: a test that saves a
-        # Marcarr URL must not leave a thread retrying a registration. Marcarr
-        # tests put their own stand-in package in its place.
-        patch.setitem(sys.modules, "marcarr", None)
         # Device choice must not depend on this machine's GPU: no torch, and
         # CTranslate2 (which can see a GPU next to a CPU torch) sees none.
         # Tests that need a GPU install a fake torch of their own.

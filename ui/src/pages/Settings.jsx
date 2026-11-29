@@ -34,6 +34,18 @@ function HardwareInfo() {
   );
 }
 
+// One module Doblarr needs, as Marcarr last described it. Blocked: it does not run.
+// Degraded: it runs, without an input it can do without (scenes without subtitles).
+function marcarrModule(name, m) {
+  const blocked = m.blocked_by || [], without = m.degraded_by || [];
+  const degraded = m.enabled && (m.effective === 'degraded' || without.length > 0);
+  // Marcarr's reason names the steps; the lists are the fallback when it sends none.
+  const why = m.reason || m.detail || (!m.enabled && blocked.length ? `Needs ${blocked.join(', ')}` : '')
+    || (degraded && without.length ? `Runs without ${without.join(', ')}` : '');
+  const state = !m.enabled ? (m.state || m.status) : degraded ? 'on, degraded' : 'on';
+  return `${name}: ${state}${(!m.enabled || degraded) && why ? `. ${why}` : ''}${m.install ? ` (${m.install})` : ''}`;
+}
+
 // Read-only: whether Doblarr is registered with Marcarr and which modules it needs run there.
 function MarcarrInfo() {
   const { data: st } = useQuery(marcarrQuery);
@@ -45,10 +57,8 @@ function MarcarrInfo() {
     <div className="m hw-info" id="marcarrStatus">
       <div>{head}</div>
       {st.error && <div>Last error: {st.error}</div>}
-      {Object.entries(st.modules || {}).map(([name, m]) => (
-        <div key={name}>{name}: {m.enabled ? 'on' : (m.state || m.status)}
-          {!m.enabled && m.detail ? `. ${m.detail}` : ''}{m.install ? ` (${m.install})` : ''}</div>
-      ))}
+      {st.last_heartbeat && <div>Last heartbeat: {new Date(st.last_heartbeat).toLocaleString()}</div>}
+      {Object.entries(st.modules || {}).map(([name, m]) => <div key={name}>{marcarrModule(name, m)}</div>)}
     </div>
   );
 }

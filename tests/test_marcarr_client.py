@@ -1,21 +1,14 @@
-"""The Marcarr client wrapper against a stand-in `marcarr` package — no network,
-and no real marcarr install."""
-
-import sys
-import types
+"""The Marcarr client wrapper: the real `marcarr` package with its client class
+replaced by a stand-in, so no network."""
 
 import pytest
+from marcarr.client import APIError
 
+from doblarr.clients import marcarr as wrapper
 from doblarr.clients.marcarr import MarcarrClient, MarcarrError
 from doblarr.config import SECRET_SENTINEL, Config, check_overrides
 from doblarr.errors import ConfigError, InvalidSettings
 from doblarr.services import Services
-
-
-class APIError(Exception):
-    def __init__(self, message, status=None):
-        super().__init__(message)
-        self.status = status
 
 
 class Upstream:
@@ -30,7 +23,7 @@ class Upstream:
     def status(self):
         if self.fail:
             raise self.fail
-        return {"version": "0.2.0"}
+        return {"version": "0.3.0"}
 
     def shots(self, vid, start=None, end=None):
         return [(vid, start, end)]
@@ -38,28 +31,25 @@ class Upstream:
 
 @pytest.fixture
 def marcarr(monkeypatch):
-    client = types.ModuleType("marcarr.client")
-    client.MarcarrClient = Upstream
-    client.APIError = APIError
-    package = types.ModuleType("marcarr")
-    package.client = client
-    monkeypatch.setitem(sys.modules, "marcarr", package)
-    monkeypatch.setitem(sys.modules, "marcarr.client", client)
+    monkeypatch.setattr(wrapper.upstream, "MarcarrClient", Upstream)
     monkeypatch.setattr(Upstream, "built", [])
     monkeypatch.setattr(Upstream, "fail", None)
     return Upstream
 
 
-def test_missing_extra_names_the_install_command(monkeypatch):
-    monkeypatch.setitem(sys.modules, "marcarr", None)   # makes the import fail
-    with pytest.raises(ConfigError, match=r'pip install "doblarr\[marcarr\]"'):
-        MarcarrClient("http://m:7470", "mk_harbor")
+def test_the_real_client_is_built_and_its_errors_are_mapped():
+    client = MarcarrClient("http://m:7470/", "mk_harbor", timeout=7)
+    assert client.client.api == "http://m:7470/api/v1" and client.client.timeout == 7
+    assert client.client.session.headers["X-Api-Key"] == "mk_harbor"
+    with pytest.raises(MarcarrError, match="Marcarr unreachable") as caught:   # conftest: offline
+        client.status()
+    assert caught.value.status is None and caught.value.http_status == 502
 
 
 def test_api_key_is_always_sent(marcarr):
     client = MarcarrClient("http://m:7470", "mk_harbor")
     assert marcarr.built == [{"base_url": "http://m:7470", "api_key": "mk_harbor", "timeout": 30}]
-    assert client.status() == {"version": "0.2.0"}
+    assert client.status() == {"version": "0.3.0"}
     assert client.shots("v1", end=9.0) == [("v1", None, 9.0)]   # the rest passes through
 
 
@@ -85,7 +75,7 @@ def test_services_builds_it_from_config(marcarr, tmp_path):
     with pytest.raises(ConfigError, match="marcarr.api_key"):
         _ = Services(cfg).marcarr
     cfg.apply_and_save({"marcarr": {"api_key": "mk_harbor"}})
-    assert Services(cfg).marcarr.status() == {"version": "0.2.0"}
+    assert Services(cfg).marcarr.status() == {"version": "0.3.0"}
     assert marcarr.built[-1]["api_key"] == "mk_harbor"
 
 

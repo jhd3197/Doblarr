@@ -71,7 +71,7 @@ def _cmd_serve(args: argparse.Namespace, config: Config) -> int:
         print(f"Enter it when the web UI asks:  {key}")
     print(f"Doblarr serving on http://{host}:{port}  (UI + /api/library)")
     # log_config=None: logging_setup already configured uvicorn's loggers.
-    uvicorn.run(create_app(config), host=host, port=int(port), log_config=None)
+    uvicorn.run(create_app(config, port=int(port)), host=host, port=int(port), log_config=None)
     return 0
 
 
