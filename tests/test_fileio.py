@@ -16,7 +16,6 @@ def test_the_shared_helpers_are_marcarrs():
     assert fileio.replace_file is shared.replace_file
     assert fileio.read_json is shared.read_json and fileio.inside is shared.inside
     assert fileio.file_sha256 is shared.sha256_file
-    assert fileio.write_bytes is shared.atomic_write and fileio.write_text is shared.write_text
 
 
 def test_a_write_is_handed_to_the_shared_replace_which_retries_on_windows(tmp_path, monkeypatch):
@@ -60,23 +59,47 @@ def test_json_bytes_are_unchanged_no_trailing_newline_and_default(tmp_path):
     assert fileio.file_sha256(target) == shared.sha256_bytes(b'["Ren", "Sora"]')
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
-def test_a_written_file_is_readable_by_other_accounts_as_the_umask_allows(tmp_path):
+@pytest.fixture
+def umask_022(monkeypatch):
+    """The module as it is when imported under umask 022."""
     old = os.umask(0o022)
     try:
-        fileio.write_text(tmp_path / "fragment.yml", "labels: []")
+        monkeypatch.setattr(fileio, "DEFAULT_MODE", fileio._umask_default())
     finally:
         os.umask(old)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_a_written_file_is_readable_by_other_accounts_as_the_umask_allows(tmp_path, umask_022):
+    assert fileio.DEFAULT_MODE == 0o644
+    fileio.write_text(tmp_path / "fragment.yml", "labels: []")
     assert (tmp_path / "fragment.yml").stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
-def test_a_replaced_file_keeps_the_mode_it_had(tmp_path):
+def test_a_replaced_file_gets_the_umask_default_whatever_mode_it_had(tmp_path, umask_022):
+    for name, write, payload in (("cast.json", fileio.write_json, {"voice": "Mina"}),
+                                 ("line.txt", fileio.write_text, "Ren"),
+                                 ("clip.wav", fileio.write_bytes, b"RIFF")):
+        target = tmp_path / name
+        target.write_text("{}", encoding="utf-8")
+        target.chmod(0o600)
+        write(target, payload)
+        assert target.stat().st_mode & 0o777 == 0o644, name
+
+
+def test_a_write_never_reads_the_umask(tmp_path, monkeypatch):
+    def forbidden(*_args):
+        raise AssertionError("the umask is process-wide: read it at import only")
+
+    monkeypatch.setattr(shared, "default_mode", forbidden)
+    monkeypatch.setattr(os, "umask", forbidden)
+    fileio.write_bytes(tmp_path / "clip.wav", b"RIFF")
+    fileio.write_text(tmp_path / "line.txt", "Sora")
+    fileio.write_json(tmp_path / "cast.json", {"voice": "Kaito"})
     target = tmp_path / "cast.json"
-    target.write_text("{}", encoding="utf-8")
-    target.chmod(0o664)
-    fileio.write_json(target, {"voice": "Mina"})
-    assert target.stat().st_mode & 0o777 == 0o664
+    fileio.write_json(target, {"voice": "Tomoe"})       # a replaced file too
+    assert target.read_bytes() == b'{\n  "voice": "Tomoe"\n}'
 
 
 def test_bytes_and_text_are_written_as_given(tmp_path):
