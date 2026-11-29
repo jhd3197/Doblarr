@@ -9,7 +9,6 @@ import { DialogHost } from './components/Dialog.jsx';
 import './styles/index.css';
 import './shell/shell.css';
 import './pages/overview.css';
-import './pages/settings.css';
 
 startEventStream();
 

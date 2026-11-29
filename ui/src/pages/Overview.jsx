@@ -143,7 +143,7 @@ function Needs({ failed, pausedQueued, warnings }) {
     sub={[j.stage && `${j.stage} stage`, j.message].filter(Boolean).join(': ') || `${j.source_lang} → ${target(j)}`}
     action={j.input_file && RETRYABLE.has(j.kind || 'full') ? <RetryButton job={j} /> : <Link to="/dubs" className="btn btn-secondary ov-btn-sm">Details</Link>} />);
   for (const w of warnings) rows.push(<NeedRow key={w} title="Library source unavailable" sub={w}
-    action={<Link to="/settings/connections" className="btn btn-secondary ov-btn-sm">Settings</Link>} />);
+    action={<Link to="/settings?section=connections" className="btn btn-secondary ov-btn-sm">Settings</Link>} />);
   return (
     <Card title="Needs you" sub={rows.length ? plural(rows.length, 'thing') : null}>
       <div className="ov-stack ov-stack-tight">{rows.length ? rows : <EmptyState>Nothing needs you right now.</EmptyState>}</div>
@@ -268,7 +268,7 @@ function Worker({ hw, counts, paused }) {
       <div className="ov-tiles" title={[gpu.label, ...(hw?.notes || [])].join('\n')}>
         {tiles.map(([k, v]) => <div key={k} className="ov-tile"><div className="ov-muted ov-tiny">{k}</div><div className="ov-tile-v">{v}</div></div>)}
       </div>
-      <div className="ov-muted ov-small">{gpu.label}{counts.queued ? ` · ${plural(counts.queued, 'job')} queued` : ''}. <Link to="/settings/hardware">Hardware settings</Link></div>
+      <div className="ov-muted ov-small">{gpu.label}{counts.queued ? ` · ${plural(counts.queued, 'job')} queued` : ''}. <Link to="/settings?section=hardware">Hardware settings</Link></div>
     </Card>
   );
 }
