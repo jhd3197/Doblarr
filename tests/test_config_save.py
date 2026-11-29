@@ -4,7 +4,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from doblarr import fileio
 from doblarr.config import Config
 from doblarr.errors import InvalidSettings
 from doblarr.server import create_app
@@ -37,11 +36,11 @@ def test_a_failed_write_keeps_the_previous_file(tmp_path, monkeypatch):
     def full_disk(src, dst):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(fileio.os, "replace", full_disk)
+    monkeypatch.setattr("os.replace", full_disk)
     with pytest.raises(OSError):
         cfg.apply_and_save({"plex": {"auto_refresh": False}})
     assert path.read_text(encoding="utf-8") == before
-    assert list(tmp_path.glob("*.partial")) == []
+    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]    # no temporary file left
 
 
 def test_settings_route_answers_422_for_an_invalid_value(tmp_path, monkeypatch):

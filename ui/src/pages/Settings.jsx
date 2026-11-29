@@ -57,6 +57,7 @@ function MarcarrInfo() {
     <div className="m hw-info" id="marcarrStatus">
       <div>{head}</div>
       {st.error && <div>Last error: {st.error}</div>}
+      {st.fallback && <div>Registered without the callback: {st.fallback}</div>}
       {st.last_heartbeat && <div>Last heartbeat: {new Date(st.last_heartbeat).toLocaleString()}</div>}
       {Object.entries(st.modules || {}).map(([name, m]) => <div key={name}>{marcarrModule(name, m)}</div>)}
     </div>

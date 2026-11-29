@@ -349,7 +349,7 @@ doblarr/
   models.py         # DubJob / Segment / Speaker
   pipeline.py       # runs the stages in order (progress, cancel, resume)
   clients/
-    base.py         # ArrClient: Session + tenacity retry + uniform errors
+    base.py         # ArrClient: Marcarr's BaseClient + retries on every verb + uniform errors
     radarr.py       # Radarr API (movies)
     sonarr.py       # Sonarr API (shows)
     plex.py         # Plex API (labels; token in header)
