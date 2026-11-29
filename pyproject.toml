@@ -14,7 +14,6 @@ dependencies = [
     "requests>=2.31",
     "PyYAML>=6.0",
     "pysubs2>=1.6",
-    "tenacity>=8",
     "fastapi>=0.110",
     "uvicorn>=0.27",
     "pydantic>=2",
@@ -24,7 +23,7 @@ dependencies = [
     # shared file helpers (doblarr/fileio.py). The plain package has no numpy, Pillow
     # or media models; it asks for uvicorn[standard], which adds uvloop, httptools,
     # websockets, watchfiles and python-dotenv to plain uvicorn.
-    "marcarr>=0.3,<0.4",
+    "marcarr>=0.3.1,<0.4",
 ]
 
 [project.optional-dependencies]
@@ -50,7 +49,7 @@ emotion = [
 # Marcarr is a core dependency now; the extra is kept so that
 # `pip install "doblarr[marcarr]"` from older instructions still works.
 marcarr = [
-    "marcarr>=0.3,<0.4",
+    "marcarr>=0.3.1,<0.4",
 ]
 dev = [
     "pytest>=8",

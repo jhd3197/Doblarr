@@ -25,17 +25,18 @@ in `status()`.
   refused key (401, 403) or a taken name (409) is retried too: both are fixed
   on Marcarr's side, without touching Doblarr. Any other refusal ends the
   thread with the error kept; saving the Marcarr settings registers again.
-- `register_app` cannot be told to stop and reports no failed try, so the
-  client it is given (`_Client`) does both: it keeps each try's error for
-  `status()` and refuses to call once the registrar is stopped. A thread that
-  sleeps between tries when `stop()` comes is left asleep (it is a daemon); it
-  ends at its next try, without calling Marcarr.
+- `register_app` is given the registrar's stop event and a hook for failed
+  tries: each failed try's error shows in `status()` while it keeps trying, and
+  `stop()` ends the wait between tries at once; no call is made after it (one
+  already on the wire ends within its timeout and its answer is dropped). The
+  heartbeat waits on the same event.
 - Marcarr is told to call back at `/hooks/marcarr` on the address the
   registration came from (`base_url="auto"` with Doblarr's port), so a module
   turned on or off there shows here at once and not at the next heartbeat. The
   call is signed with the secret each register reply carries; the secret is
-  kept in memory only. If Marcarr refuses that manifest (HTTP 400: an address
-  it will not call), Doblarr registers without the callback.
+  kept in memory only. If Marcarr refuses that manifest (HTTP 400 or 422: an
+  address it will not call), `register_app` registers without the callback and
+  `status()` says so (`fallback`, `dropped`).
 """
 
 from __future__ import annotations
@@ -73,29 +74,6 @@ def needs(config) -> list[str]:
     vision_on = (config.get("vision", {}) or {}).get("backend", "auto") != "off"
     reads = conn.get("use_for_vision") and conn.get("url") and conn.get("api_key") and vision_on
     return list(VISION_NEEDS) if reads else []
-
-
-class _Stopped(Exception):
-    """The registrar was stopped: no further call to Marcarr."""
-
-
-class _Client(upstream.MarcarrClient):
-    """Every register call passes here, first tries and heartbeats alike."""
-
-    def __init__(self, url: str, key: str, owner: Registrar, stop: threading.Event):
-        super().__init__(url, key, timeout=TIMEOUT)
-        self._owner, self._stopped = owner, stop
-
-    def register_app(self, *args: Any, **kwargs: Any) -> upstream.Registration:
-        if self._stopped.is_set():
-            raise _Stopped
-        try:
-            reply = super().register_app(*args, **kwargs)
-        except Exception as exc:
-            self._owner._failed(self._stopped, exc)
-            raise
-        self._owner._failed(self._stopped, None)
-        return reply
 
 
 def _view(module: Any) -> dict:
@@ -147,50 +125,43 @@ class Registrar:
                                         daemon=True, name="marcarr-register")
         self._thread.start()
 
-    def _failed(self, stop: threading.Event, exc: Exception | None) -> None:
+    def _failed(self, stop: threading.Event, exc: Exception) -> None:
         with self._lock:
             if not stop.is_set():
-                self._error = "" if exc is None else (str(exc) or type(exc).__name__)
+                self._error = str(exc) or type(exc).__name__
 
     def _run(self, url: str, key: str, wanted: tuple[str, ...], stop: threading.Event) -> None:
         port = self.port or int((self.config.get("web", {}) or {}).get("port") or 6363)
-        callback: dict[str, Any] = {"base_url": "auto", "port": port,
-                                    "webhook_url": WEBHOOK_PATH}
-        handle = None
-        for extra in (callback, {}):
-            try:
-                handle = upstream.register_app(
-                    NAME, list(wanted), client=_Client(url, key, self, stop),
-                    version=__version__, heartbeat=True, retries=None, backoff=FIRST_RETRY,
-                    max_backoff=MAX_RETRY, timeout=TIMEOUT, retry_statuses=RETRY_STATUSES,
-                    on_reply=lambda reply: self._on_reply(reply, stop), **extra)
-                break
-            except _Stopped:
-                return
-            except Exception as exc:  # noqa: BLE001 - whatever it is, Doblarr keeps running
-                if extra and getattr(exc, "status", None) == 400:
-                    log.warning("Marcarr: registering without the callback address: %s", exc)
-                    continue
-                self._failed(stop, exc)
-                log.warning("Marcarr: not registered: %s", exc)
-                return
-        if handle is None:
+        try:
+            handle = upstream.register_app(
+                NAME, list(wanted), client=upstream.MarcarrClient(url, key, timeout=TIMEOUT),
+                version=__version__, base_url="auto", port=port, webhook_url=WEBHOOK_PATH,
+                heartbeat=True, retries=None, backoff=FIRST_RETRY, max_backoff=MAX_RETRY,
+                timeout=TIMEOUT, retry_statuses=RETRY_STATUSES, stop=stop,
+                on_attempt_failed=lambda attempt, exc, delay: self._failed(stop, exc),
+                on_reply=lambda reply, handle: self._on_reply(reply, stop, handle))
+        except upstream.RegistrationStopped:
             return
-        with self._lock:
-            stopped = stop.is_set()
-            if not stopped:
-                self._handle = handle
-        if stopped:     # stopped while the call was on the wire
-            handle.stop()
+        except Exception as exc:  # noqa: BLE001 - whatever it is, Doblarr keeps running
+            self._failed(stop, exc)
+            log.warning("Marcarr: not registered: %s", exc)
             return
-        log.info("Marcarr: registered as %s, needs %s", NAME, ", ".join(wanted) or "nothing")
+        if not stop.is_set():
+            log.info("Marcarr: registered as %s, needs %s%s", NAME,
+                     ", ".join(wanted) or "nothing",
+                     ", without the callback" if handle.fallback else "")
 
-    def _on_reply(self, reply: upstream.Registration, stop: threading.Event) -> None:
-        """Keep Marcarr's latest answer, and say in the log what changed for a module."""
+    def _on_reply(self, reply: upstream.Registration, stop: threading.Event,
+                  handle: upstream.AppHandle | None = None) -> None:
+        """Keep Marcarr's latest answer, and say in the log what changed for a module.
+        `handle` comes with a register reply (the first and each heartbeat), not
+        with a callback."""
         with self._lock:
             if stop.is_set():
                 return
             before, self._reply = self._reply, reply
+            if handle is not None:
+                self._handle, self._error = handle, ""
         old = before.modules if before is not None else {}
         for name, module in reply.modules.items():
             if name in old and _view(old[name]) == _view(module):
@@ -225,28 +196,32 @@ class Registrar:
         return True
 
     def stop(self) -> None:
-        """Stop the first-registration retries and the heartbeat."""
+        """Stop the first-registration retries and the heartbeat: both wait on the
+        event, so this returns at once and neither calls Marcarr again."""
         global _active
         with self._lock:
             self._stop.set()
-            handle, self._handle = self._handle, None
-            self._wanted, self._error, self._reply = None, "", None
+            self._handle, self._wanted, self._error, self._reply = None, None, "", None
         if _active is self:
             _active = None
-        if handle is not None:
-            handle.stop()
         self._thread = None
 
     def status(self) -> dict:
         """For GET /api/marcarr/status: registered or not, the last error (a failed
-        heartbeat included; the last reply still stands), when Marcarr last
-        answered a heartbeat, and what it said about each module Doblarr needs."""
+        try or heartbeat; the last reply still stands), when Marcarr last
+        answered, why it registered without the callback (`fallback`, with what
+        was left out in `dropped`), and what it said about each needed module."""
         with self._lock:
             handle, reply, error, wanted = self._handle, self._reply, self._error, self._wanted
+        beat_error = handle.last_error if handle is not None else None
+        if beat_error is not None and not error:
+            error = str(beat_error) or type(beat_error).__name__
         return {"configured": wanted is not None, "registered": reply is not None,
                 "error": error, "needs": list(wanted[2]) if wanted else [],
                 "last_heartbeat": handle.last_heartbeat.isoformat(timespec="seconds")
                 if handle is not None else None,
+                "fallback": handle.fallback if handle is not None else "",
+                "dropped": list(handle.dropped) if handle is not None else [],
                 "modules": {name: _view(m) for name, m in reply.modules.items()}
                 if reply is not None else {}}
 

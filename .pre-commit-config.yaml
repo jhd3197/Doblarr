@@ -16,4 +16,4 @@ repos:
           - PyYAML
           - fastapi
           - pydantic
-          - tenacity
+          - marcarr
