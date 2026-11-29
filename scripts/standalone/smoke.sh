@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Smoke-test a standalone tree: --version, imports, ffmpeg, and a short-lived
-# server that answers the health (or status) endpoint and serves the UI.
+# server, started with no config in an empty folder, that answers the health
+# endpoint (no API key needed) and serves the UI.
 #
 # Required env: TREE (path to the unpacked asset folder), PACKAGE_NAME, PYTHON_MODULE
-# Optional: PORT (default 7471), HEALTH_PATH (default /api/v1/health)
+# Optional: PORT (default 6364), HEALTH_PATH (default /api/health)
 set -euo pipefail
 
 TREE=${TREE:?}
 PACKAGE_NAME=${PACKAGE_NAME:?}
 PYTHON_MODULE=${PYTHON_MODULE:-$PACKAGE_NAME}
-PORT=${PORT:-7471}
-HEALTH_PATH=${HEALTH_PATH:-/api/v1/health}
+PORT=${PORT:-6364}
+HEALTH_PATH=${HEALTH_PATH:-/api/health}
 TREE=$(CDPATH= cd -- "$TREE" && pwd)
 
 cmd="$TREE/$PACKAGE_NAME"
@@ -22,11 +23,9 @@ test -x "$TREE/ffmpeg/ffprobe"
 
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
-export MARCARR_CONFIG="$tmpdir/config.yaml"
-export MARCARR_DATA_DIR="$tmpdir/data"
 export PATH="$TREE/ffmpeg:$PATH"
-# The launchers also set this; the direct `python -I -c import cv2` check below
-# needs it too, or musl trees fail with a missing libjpeg (etc.).
+# The launchers also set this; the direct `python -I -c import` check below
+# needs it too on musl trees.
 if [ -d "$TREE/lib" ]; then
   LD_LIBRARY_PATH="$TREE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export LD_LIBRARY_PATH
@@ -34,7 +33,7 @@ fi
 cd "$tmpdir"
 
 "$cmd" --version
-"$py" -I -c "import ${PYTHON_MODULE}, ${PYTHON_MODULE}.server, cv2, numpy, PIL, prompture; print('imports ok')"
+"$py" -I -c "import ${PYTHON_MODULE}, ${PYTHON_MODULE}.server, prompture; print('imports ok')"
 "$TREE/ffmpeg/ffmpeg" -version > "$tmpdir/ffmpeg.ver"
 "$TREE/ffmpeg/ffprobe" -version > "$tmpdir/ffprobe.ver"
 head -n1 "$tmpdir/ffmpeg.ver" "$tmpdir/ffprobe.ver"
@@ -57,10 +56,6 @@ for i in $(seq 1 60); do
     exit 1
   fi
   if curl -fsS "http://127.0.0.1:${PORT}${HEALTH_PATH}" -o "$tmpdir/health.json" 2>/dev/null; then
-    ok=1
-    break
-  fi
-  if curl -fsS "http://127.0.0.1:${PORT}/api/v1/status" -o "$tmpdir/health.json" 2>/dev/null; then
     ok=1
     break
   fi

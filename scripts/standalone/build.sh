@@ -4,7 +4,7 @@
 # (or a folder ready for the macOS .app wrapper).
 #
 # Required env: APP_NAME, PACKAGE_NAME, PYTHON_MODULE, VERSION, ASSET_BRANCH, PLATFORM
-# Optional: EXTRAS (default all), WHEEL (path to a prebuilt wheel), OUT (default dist-standalone),
+# Optional: EXTRAS (default none; Doblarr has no `all` extra), WHEEL (path to a prebuilt wheel), OUT (default dist-standalone),
 #           HEALTH_PATH, MAKE_APP (1 to also write a .app next to the tar on osx-*)
 set -euo pipefail
 
@@ -32,7 +32,7 @@ PYTHON_MODULE=${PYTHON_MODULE:?}
 VERSION=${VERSION:?}
 ASSET_BRANCH=${ASSET_BRANCH:?}
 PLATFORM=${PLATFORM:?}
-EXTRAS=${EXTRAS:-all}
+EXTRAS=${EXTRAS:-}
 OUT=${OUT:-dist-standalone}
 WHEEL=${WHEEL:-}
 
@@ -175,8 +175,6 @@ bundle_native_libs() {
 
 write_launcher() {
   local cmd="$tree/$PACKAGE_NAME"
-  local prefix
-  prefix=$(printf '%s' "$PACKAGE_NAME" | tr '[:lower:]' '[:upper:]')
   cat > "$cmd" <<LAUNCH
 #!/bin/sh
 HERE=\$(CDPATH= cd -- "\$(dirname "\$0")" && pwd)
@@ -185,13 +183,8 @@ if [ -d "\$HERE/lib" ]; then
   LD_LIBRARY_PATH="\$HERE/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
   export LD_LIBRARY_PATH
 fi
-# Prefer an already-set config; otherwise use a config folder next to this file.
-eval "app_cfg=\\\${${prefix}_CONFIG:-}"
-if [ -z "\${MARCARR_CONFIG:-}" ] && [ -z "\$app_cfg" ]; then
-  export MARCARR_CONFIG="\$HERE/config/config.yaml"
-  export MARCARR_DATA_DIR="\${MARCARR_DATA_DIR:-\$HERE/config/data}"
-  mkdir -p "\$HERE/config"
-fi
+# Doblarr reads config.yaml from the current directory (or -c PATH) and keeps
+# its data in ./work, like a pip install; the launcher does not move either.
 exec "\$HERE/python/bin/python" -I -m ${PYTHON_MODULE} "\$@"
 LAUNCH
   chmod +x "$cmd"
@@ -249,8 +242,8 @@ ${APP_NAME} ${VERSION} (${PLATFORM})
 
 Run ./${PACKAGE_NAME} --version
 Start the app with ./${PACKAGE_NAME} serve
-It listens on http://127.0.0.1:7470 by default. Settings and data go in the
-config folder next to this file (or in \$MARCARR_CONFIG / \$MARCARR_DATA_DIR).
+It listens on http://127.0.0.1:6363 by default. It reads config.yaml from the
+folder you start it in (or pass -c PATH) and keeps its data in ./work there.
 
 This tree includes a portable CPython and ffmpeg. You do not need a system
 Python or ffmpeg install.

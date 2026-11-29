@@ -1,8 +1,8 @@
 ; Windows installer for a portable tree built by build-portable.ps1.
-; Pass /DAppName=Marcarr /DAppVersion=0.3.3 /DAppBranch=main
+; Pass /DAppName=Doblarr /DAppVersion=0.2.0 /DAppBranch=main
 ;      /DSourceDir=... /DOutputDir=... /DAppId={{GUID}
 #ifndef AppName
-  #define AppName "Marcarr"
+  #define AppName "Doblarr"
 #endif
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -20,7 +20,7 @@
   #define AppId "{{7e4d19c8-3a6a-4e2b-9c1f-2b8a0d4e6f31}"
 #endif
 #ifndef Launcher
-  #define Launcher "Marcarr.bat"
+  #define Launcher AppName + ".bat"
 #endif
 
 [Setup]
@@ -28,7 +28,7 @@ AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppName}
-AppPublisherURL=https://github.com/jhd3197/marcarr
+AppPublisherURL=https://github.com/jhd3197/Doblarr
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes

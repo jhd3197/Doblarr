@@ -5,7 +5,7 @@
 #
 # The .app is unsigned. macOS Gatekeeper will warn; users can open it from
 # Finder with right-click > Open, or clear the quarantine flag:
-#   xattr -dr com.apple.quarantine Marcarr.app
+#   xattr -dr com.apple.quarantine Doblarr.app
 set -euo pipefail
 
 file_sha256() {
@@ -86,14 +86,14 @@ cat > "$app/Contents/MacOS/${APP_NAME}" <<LAUNCH
 #!/bin/sh
 HERE=\$(CDPATH= cd -- "\$(dirname "\$0")/../Resources" && pwd)
 export PATH="\$HERE/ffmpeg:\$PATH"
-if [ -z "\${MARCARR_CONFIG:-}" ]; then
-  export MARCARR_CONFIG="\$HERE/config/config.yaml"
-  export MARCARR_DATA_DIR="\${MARCARR_DATA_DIR:-\$HERE/config/data}"
-  mkdir -p "\$HERE/config"
-fi
+# config.yaml and ./work are read from the current directory, and Finder starts
+# an app in "/", so keep them in the user's Application Support folder.
+DATA="\$HOME/Library/Application Support/${APP_NAME}"
+mkdir -p "\$DATA"
+cd "\$DATA"
 # Open the UI once the server is likely up. The unsigned .app typically runs
 # without a terminal window.
-(sleep 4; open "http://127.0.0.1:7470") &
+(sleep 4; open "http://127.0.0.1:6363") &
 exec "\$HERE/${PACKAGE_NAME}" serve --host 127.0.0.1 "\$@"
 LAUNCH
 chmod +x "$app/Contents/MacOS/${APP_NAME}"

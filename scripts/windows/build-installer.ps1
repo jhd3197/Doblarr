@@ -9,13 +9,17 @@ param(
     [string]$AppBranch = "main",
     [string]$Out = "",
     [string]$AppId = "{7e4d19c8-3a6a-4e2b-9c1f-2b8a0d4e6f31}",
-    [string]$Launcher = "Marcarr.bat",
+    # The reusable workflow always passes "Marcarr.bat" (Marcarr's default, not
+    # an override), so that value and an empty one both mean "<AppName>.bat".
+    [string]$Launcher = "",
     [string]$Iss = ""
 )
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $Iss) { $Iss = Join-Path $here "installer.iss" }
 $SourceDir = (Resolve-Path $SourceDir).Path
+if (-not $Launcher -or $Launcher -eq "Marcarr.bat") { $Launcher = "$AppName.bat" }
+if (-not (Test-Path (Join-Path $SourceDir $Launcher))) { throw "launcher $Launcher is not in $SourceDir" }
 if (-not $Out) { $Out = Split-Path $SourceDir -Parent }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path

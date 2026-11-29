@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-  Build the portable Windows bundle: embedded Python + the Marcarr wheel + ffmpeg + a launcher.
+  Build the portable Windows bundle: embedded Python + the Doblarr wheel + ffmpeg + a launcher.
 .EXAMPLE
-  .\scripts\windows\build-portable.ps1 -Wheel dist\marcarr-0.1.1-py3-none-any.whl -Version 0.1.1
-  # -> dist-win\Marcarr-0.1.1-windows-x64\   (and the .zip next to it)
+  .\scripts\windows\build-portable.ps1 -Wheel dist\doblarr-0.1.0-py3-none-any.whl -Version 0.1.0
+  # -> dist-win\Doblarr-0.1.0-windows-x64\   (and the .zip next to it)
 #>
 param(
     [Parameter(Mandatory)][string]$Wheel,
@@ -11,15 +11,17 @@ param(
     [string]$Out = "dist-win",
     [string]$PythonVersion = "3.12.8",
     # When set, the zip and the folder inside it use this stem
-    # (e.g. Marcarr.main.0.3.3.win-x64). Default keeps the historical
-    # Marcarr-<version>-windows-x64 name used by CI.
-    [string]$AssetStem = ""
+    # (e.g. Doblarr.main.0.2.0.win-x64).
+    [string]$AssetStem = "",
+    # pip extras without brackets. Empty (the default) installs the plain wheel:
+    # Doblarr has no `all` extra, and the reusable workflow does not pass this.
+    [string]$Extras = ""
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is far faster without the progress bar
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $wheelPath = (Resolve-Path $Wheel).Path
-$name = if ($AssetStem) { $AssetStem } else { "Marcarr-$Version-windows-x64" }
+$name = if ($AssetStem) { $AssetStem } else { "Doblarr-$Version-windows-x64" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $outAbs = (Resolve-Path $Out).Path
 $root = Join-Path $outAbs $name
@@ -37,8 +39,9 @@ $py = Join-Path $pyDir "python.exe"
 Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile "$tmp\get-pip.py"
 & $py "$tmp\get-pip.py" --no-warn-script-location --disable-pip-version-check
 if ($LASTEXITCODE) { throw "get-pip failed" }
-& $py -m pip install --no-warn-script-location --disable-pip-version-check "${wheelPath}[all]"
-if ($LASTEXITCODE) { throw "installing marcarr failed" }
+$spec = if ($Extras) { "${wheelPath}[$Extras]" } else { $wheelPath }
+& $py -m pip install --no-warn-script-location --disable-pip-version-check $spec
+if ($LASTEXITCODE) { throw "installing doblarr failed" }
 
 # ffmpeg and ffprobe.
 Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "$tmp\ffmpeg.zip"
@@ -48,7 +51,7 @@ New-Item -ItemType Directory -Force (Join-Path $root "ffmpeg") | Out-Null
 Copy-Item (Join-Path $ff.FullName "bin\ffmpeg.exe"), (Join-Path $ff.FullName "bin\ffprobe.exe") (Join-Path $root "ffmpeg")
 Copy-Item (Join-Path $ff.FullName "LICENSE.txt") (Join-Path $root "ffmpeg\LICENSE.txt")
 
-Copy-Item (Join-Path $here "Marcarr.bat"), (Join-Path $here "README.txt") $root
+Copy-Item (Join-Path $here "Doblarr.bat"), (Join-Path $here "README.txt") $root
 Copy-Item (Join-Path $here "..\..\LICENSE") (Join-Path $root "LICENSE.txt")
 Remove-Item -Recurse -Force $tmp
 
