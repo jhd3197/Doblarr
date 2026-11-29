@@ -157,6 +157,8 @@ test('the Marcarr group shows the registration status read-only', async ({ page 
   await page.route('**/api/marcarr/status', route => route.fulfill({ json: {
     configured: true, registered: true, error: '', needs: ['shots', 'scenes', 'faces'],
     last_heartbeat: '2026-03-04T05:06:07+00:00',
+    fallback: 'Marcarr refused the registration with base_url, webhook_url (link-local addresses are not called); registered without them',
+    dropped: ['base_url', 'webhook_url'],
     modules: {
       shots: { status: 'available', enabled: true, state: 'on', detail: 'On in Settings', install: '',
         effective: 'on', reason: 'On in Settings', blocked_by: [], degraded_by: [] },
@@ -169,6 +171,7 @@ test('the Marcarr group shows the registration status read-only', async ({ page 
   const status = page.locator('#marcarrStatus');
   await expect(status).toContainText('Registered with Marcarr.');
   await expect(status).toContainText('Last heartbeat: ');
+  await expect(status).toContainText('Registered without the callback: Marcarr refused the registration with base_url');
   await expect(status).toContainText('shots: on');
   await expect(status).toContainText('scenes: on, degraded. Runs without subtitles');
   await expect(status).toContainText('faces: blocked. Needs shots is turned off in Settings');

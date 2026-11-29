@@ -53,7 +53,7 @@ class Reply:
 def upstream(monkeypatch):
     """Marcarr's side of POST /apps/register: records each call, answers what `fail`
     holds first (an exception, or (status, detail)), then with `modules`."""
-    state = SimpleNamespace(calls=[], fail=[], modules={}, kwargs=[], gate=None)
+    state = SimpleNamespace(calls=[], fail=[], modules={}, kwargs=[], gate=None, every=21600)
 
     def request(session, method, url, **kwargs):
         if state.gate is not None:
@@ -68,6 +68,7 @@ def upstream(monkeypatch):
             return Reply(answer[0], {"detail": answer[1]})
         return Reply(200, {
             "app": {"name": body["name"], "needs": body["needs"]}, "webhook_secret": SECRET,
+            "heartbeat_seconds": state.every,
             "modules": {n: state.modules.get(n, ON) for n in body["needs"]}})
 
     real = marcarr_app.upstream.register_app
@@ -121,7 +122,8 @@ def test_nothing_starts_until_a_url_and_a_key_are_set(upstream, registrar, conn)
     r.start()
     assert r._thread is None and upstream.calls == []
     assert r.status() == {"configured": False, "registered": False, "error": "", "needs": [],
-                          "last_heartbeat": None, "modules": {}}
+                          "last_heartbeat": None, "fallback": "", "dropped": [],
+                          "modules": {}}
 
 
 def test_it_registers_through_register_app_with_a_heartbeat_and_a_callback(upstream, registrar):
@@ -129,7 +131,10 @@ def test_it_registers_through_register_app_with_a_heartbeat_and_a_callback(upstr
     r.start()
     handle = registered(r)
     kwargs = upstream.kwargs[0]
-    assert callable(kwargs.pop("on_reply")) and kwargs.pop("client").timeout == 10
+    assert callable(kwargs.pop("on_reply")) and callable(kwargs.pop("on_attempt_failed"))
+    client = kwargs.pop("client")
+    assert type(client) is marcarr_app.upstream.MarcarrClient and client.timeout == 10
+    assert kwargs.pop("stop") is r._stop and "fallback" not in kwargs    # the default: on
     assert kwargs == {"version": doblarr.__version__, "heartbeat": True, "retries": None,
                       "backoff": 0.01, "max_backoff": 0.02, "timeout": 10,
                       "retry_statuses": {401, 403, 409},
@@ -141,6 +146,7 @@ def test_it_registers_through_register_app_with_a_heartbeat_and_a_callback(upstr
     assert handle.thread.is_alive()     # Marcarr's own heartbeat thread
     assert r.status() == {
         "configured": True, "registered": True, "error": "", "needs": [], "modules": {},
+        "fallback": "", "dropped": [],
         "last_heartbeat": handle.last_heartbeat.isoformat(timespec="seconds")}
 
 
@@ -170,13 +176,15 @@ def test_needs_are_the_modules_the_visual_pass_reads_and_only_while_it_reads_the
 
 def test_the_first_registration_is_retried_while_marcarr_is_down_or_refuses(upstream, registrar,
                                                                            caplog):
+    # 404 is a Marcarr older than app registration, which may be upgraded meanwhile.
     upstream.fail = [requests.ConnectionError("refused"), (503, "starting"), (401, "bad key"),
-                     (403, "this key lacks apps:register"), (409, "registered with another key")]
+                     (403, "this key lacks apps:register"), (409, "registered with another key"),
+                     (404, "Not Found")]
     r = registrar(url=URL, api_key="mk_harbor")
     with caplog.at_level(logging.WARNING, logger="marcarr"):
         r.start()
         registered(r)
-    assert len(upstream.calls) == 6 and r.status()["error"] == ""
+    assert len(upstream.calls) == 7 and r.status()["error"] == ""
     assert "trying again" in caplog.text
 
 
@@ -188,7 +196,7 @@ def test_a_refused_key_is_reported_and_stop_ends_the_retries(upstream, registrar
     status = r.status()
     assert not status["registered"] and "apps:register" in status["error"]
     thread = r._thread
-    r.stop()                    # returns at once; the thread ends at its next try
+    r.stop()
     thread.join(timeout=5)
     assert not thread.is_alive()
     calls = len(upstream.calls)
@@ -197,12 +205,13 @@ def test_a_refused_key_is_reported_and_stop_ends_the_retries(upstream, registrar
 
 
 def test_a_refusal_that_waiting_cannot_fix_is_kept_and_not_retried(upstream, registrar):
-    upstream.fail = [(404, "Not Found")]    # a Marcarr older than app registration
+    # The first 400 is taken for a refused callback address; the second is the manifest.
+    upstream.fail = [(400, "no callback here"), (400, "bad manifest")]
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
     r._thread.join(timeout=5)
-    assert len(upstream.calls) == 1
-    assert r.status()["error"] == "Marcarr returned HTTP 404: Not Found"
+    assert len(upstream.calls) == 2
+    assert r.status()["error"] == "Marcarr returned HTTP 400: bad manifest"
     assert r.status()["configured"] and not r.status()["registered"]
 
 
@@ -212,8 +221,28 @@ def test_a_refused_callback_address_registers_without_it(upstream, registrar):
     r.start()
     registered(r)
     assert [c.get("webhook_url") for c in upstream.calls] == ["/hooks/marcarr", ""]
-    assert upstream.calls[1]["base_url"] == "" and "port" not in upstream.calls[1]
-    assert r.status()["error"] == ""
+    assert upstream.calls[1]["base_url"] == ""
+    status = r.status()
+    assert status["error"] == "" and status["registered"]
+    assert status["dropped"] == ["base_url", "webhook_url"]
+    assert "link-local addresses are not called" in status["fallback"]
+
+
+def test_stop_ends_the_wait_between_tries_at_once_and_nothing_is_called_after(upstream,
+                                                                              registrar,
+                                                                              monkeypatch):
+    monkeypatch.setattr(marcarr_app, "FIRST_RETRY", 60.0)
+    monkeypatch.setattr(marcarr_app, "MAX_RETRY", 60.0)
+    upstream.fail = [(503, "starting")]
+    r = registrar(url=URL, api_key="mk_harbor")
+    r.start()
+    until(lambda: r.status()["error"] == "Marcarr returned HTTP 503: starting")
+    thread, began = r._thread, time.monotonic()
+    r.stop()
+    thread.join(timeout=5)
+    assert not thread.is_alive() and time.monotonic() - began < 2
+    time.sleep(0.05)
+    assert len(upstream.calls) == 1 and r.status()["error"] == ""
 
 
 def test_module_status_blocked_is_off_and_degraded_still_counts_as_running(upstream, registrar):
@@ -247,11 +276,6 @@ def test_each_heartbeat_reply_updates_the_status_and_a_failed_one_keeps_it(upstr
         assert r.status()["modules"]["scenes"] == OFF
         assert not r.status()["last_heartbeat"].startswith("2001")
         assert "scenes is not running there: Turned off in Settings" in caplog.text
-        upstream.fail = [requests.ConnectionError("refused")]
-        with pytest.raises(marcarr_app.upstream.APIError):
-            handle.beat()
-        assert r.status()["error"] == "Marcarr unreachable: ConnectionError"
-        assert r.status()["registered"] and r.status()["modules"]["scenes"] == OFF
         upstream.modules = {"scenes": DEGRADED}
         handle.beat()
         assert r.status()["error"] == "" and r.status()["modules"]["scenes"] == DEGRADED
@@ -259,6 +283,22 @@ def test_each_heartbeat_reply_updates_the_status_and_a_failed_one_keeps_it(upstr
         upstream.modules = {}
         handle.beat()
         assert "scenes is running there again" in caplog.text
+
+
+def test_a_failed_heartbeat_shows_as_the_error_until_one_works_again(upstream, registrar):
+    upstream.every = 1          # Marcarr asks for a heartbeat every second
+    r = registrar(url=URL, api_key="mk_harbor", use_for_vision=True)
+    r.start()
+    registered(r)
+    upstream.fail = [requests.ConnectionError("refused")]
+    until(lambda: r.status()["error"] == "Marcarr unreachable: ConnectionError")
+    assert r.status()["registered"] and r.status()["modules"]["scenes"] == ON
+    until(lambda: not upstream.fail and r.status()["error"] == "")
+    r.stop()
+    time.sleep(0.05)            # a call on the wire may still land
+    calls = len(upstream.calls)
+    time.sleep(0.1)
+    assert len(upstream.calls) == calls
 
 
 def test_a_changed_key_or_need_registers_again_and_stops_the_old_heartbeat(upstream, registrar):
@@ -271,12 +311,14 @@ def test_a_changed_key_or_need_registers_again_and_stops_the_old_heartbeat(upstr
     r.start()
     until(lambda: len(upstream.calls) == 2)
     second = registered(r)
-    assert not first.thread.is_alive() and second.thread.is_alive()
+    until(lambda: not first.thread.is_alive())
+    assert second.thread.is_alive()
     assert upstream.calls[1]["key"] == "mk_register"
     assert upstream.calls[1]["needs"] == ["shots", "scenes"]
     r.config.apply_and_save({"marcarr": {"url": ""}})
     r.start()
-    assert not second.thread.is_alive() and not r.status()["configured"]
+    until(lambda: not second.thread.is_alive())
+    assert not r.status()["configured"]
 
 
 def test_a_registration_that_lands_after_stop_is_stopped(upstream, registrar):
@@ -289,7 +331,8 @@ def test_a_registration_that_lands_after_stop_is_stopped(upstream, registrar):
     thread.join(timeout=5)
     assert not thread.is_alive() and len(upstream.calls) == 1
     assert not r.status()["registered"] and r._handle is None
-    assert not [t for t in threading.enumerate() if t.name == "marcarr-heartbeat-doblarr"]
+    until(lambda: not [t for t in threading.enumerate()
+                       if t.name == "marcarr-heartbeat-doblarr"])
 
 
 # -- the server ---------------------------------------------------------------
@@ -310,7 +353,8 @@ def test_the_server_starts_and_answers_while_marcarr_refuses(upstream, tmp_path)
         until(lambda: c.get("/api/marcarr/status", headers={"X-Api-Key": "door"}).json()["error"])
         body = c.get("/api/marcarr/status", headers={"X-Api-Key": "door"}).json()
         assert body == {"configured": True, "registered": False, "needs": [], "modules": {},
-                        "last_heartbeat": None, "error": "Marcarr returned HTTP 401: bad key"}
+                        "last_heartbeat": None, "fallback": "", "dropped": [],
+                        "error": "Marcarr returned HTTP 401: bad key"}
 
 
 def test_status_saving_settings_and_shutdown_on_a_running_server(upstream, tmp_path):
@@ -336,7 +380,7 @@ def test_status_saving_settings_and_shutdown_on_a_running_server(upstream, tmp_p
         assert "mk_" not in str(body) and SECRET not in str(body)
         assert upstream.calls[0]["key"] == "mk_register" and upstream.calls[0]["port"] == 7001
         assert handle.thread.is_alive()
-    assert not handle.thread.is_alive()    # the heartbeat ends with the server
+    until(lambda: not handle.thread.is_alive())    # the heartbeat ends with the server
 
 
 # -- Marcarr's callback -------------------------------------------------------
