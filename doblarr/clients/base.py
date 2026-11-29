@@ -4,8 +4,12 @@ Marcarr's `BaseClient` (a `requests.Session`, a base URL, a default and a
 per-call timeout, retries with backoff) with Doblarr's rules on top:
 
 - every verb is retried on a transient failure (unreachable, timeout, 429,
-  honouring `Retry-After` up to `max_wait`, and 5xx), POST included; a call
-  that must not be sent twice says `retry=False` (`_once`);
+  honouring `Retry-After` up to `max_wait`, and 5xx), POST included
+  (`retry_post`); a call that must not be sent twice says `retry=False`
+  (`_once`);
+- `_get` and `_post` read JSON, and an empty body there is the service's error,
+  not `{}` (`strict_json`, per call: Plex answers a PUT with no body, and
+  Marcarr's own Plex methods rely on that being `{}`);
 - every error is the service's own `ArrClientError` subclass (`error_cls`),
   with the upstream status, naming the address and cause when the service
   could not be reached and the method, path and start of the body otherwise;
@@ -35,6 +39,7 @@ class ArrClient(BaseClient):
     max_retries = 2                  # retries after the first attempt
     backoff = 0.5                    # seconds; doubles each retry
     max_wait = 60.0                  # seconds; caps a server's Retry-After
+    retry_post = True                # a call that creates something says retry=False
     log_retries = False              # logged by on_retry below, on Doblarr's logger
 
     # -- internals --------------------------------------------------------
@@ -62,9 +67,8 @@ class ArrClient(BaseClient):
 
     def request(self, method: str, path: str, *, timeout: float | None = None,
                 retry: bool | None = None, **kwargs: Any) -> Any:
-        """Marcarr's request(), retrying every verb unless told `retry=False`."""
-        return super().request(method, path, timeout=timeout or None,
-                               retry=True if retry is None else retry, **kwargs)
+        """Marcarr's request(); a timeout of 0 means the client's own."""
+        return super().request(method, path, timeout=timeout or None, retry=retry, **kwargs)
 
     def _send_raw(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         """The response itself (binary bodies, empty bodies), with retries."""
@@ -78,10 +82,10 @@ class ArrClient(BaseClient):
     # -- verb helpers -----------------------------------------------------
     def _get(self, path: str, params: dict | None = None,
              timeout: float | None = None) -> Any:
-        return self._send_raw("GET", path, params=params, timeout=timeout).json()
+        return self.request("GET", path, params=params, timeout=timeout, strict_json=True)
 
     def _post(self, path: str, timeout: float | None = None, **kwargs: Any) -> Any:
-        return self._send_raw("POST", path, timeout=timeout, **kwargs).json()
+        return self.request("POST", path, timeout=timeout, strict_json=True, **kwargs)
 
     def _put(self, path: str, params: dict | None = None,
              timeout: float | None = None, **kwargs: Any) -> None:

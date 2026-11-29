@@ -301,6 +301,25 @@ def test_a_failed_heartbeat_shows_as_the_error_until_one_works_again(upstream, r
     assert len(upstream.calls) == calls
 
 
+def test_a_heartbeat_sent_by_hand_reports_its_failure_the_same_way(upstream, registrar):
+    r = registrar(url=URL, api_key="mk_harbor", use_for_vision=True)
+    r.start()
+    handle = registered(r)
+    upstream.fail = [(503, "restarting")]
+    with pytest.raises(marcarr_app.upstream.APIError):
+        handle.beat()
+    assert r.status()["error"] == "Marcarr returned HTTP 503: restarting"
+    assert r.status()["registered"] and r.status()["modules"]["scenes"] == ON
+    handle.last_error = None        # the handle is the one source once registered
+    assert r.status()["error"] == ""
+    upstream.fail = [requests.ConnectionError("refused")]
+    with pytest.raises(marcarr_app.upstream.APIError):
+        handle.beat()
+    assert r.status()["error"] == "Marcarr unreachable: ConnectionError"
+    handle.beat()
+    assert r.status()["error"] == "" and handle.last_error is None
+
+
 def test_a_changed_key_or_need_registers_again_and_stops_the_old_heartbeat(upstream, registrar):
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
