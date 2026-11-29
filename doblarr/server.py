@@ -22,6 +22,7 @@ from .events import EventBus
 from .jobs import JobStore, Worker, import_legacy_json
 from .library_service import LibraryService
 from .logging_setup import attach_log_stream
+from .marcarr_app import WEBHOOK_PATH as MARCARR_HOOK
 from .marcarr_app import Registrar
 from .routes import adaptive as adaptive_routes
 from .routes import analysis as analysis_routes
@@ -59,9 +60,11 @@ if os.environ.get("DOBLARR_UI_DIR"):
     WEB_DIR = Path(os.environ["DOBLARR_UI_DIR"])
 SHUTDOWN_TIMEOUT = 5.0  # seconds to wait for worker/scheduler threads
 SSE_HEARTBEAT = 15.0    # seconds between `: ping` comments
+MARCARR_HOOK_BYTES = 64 * 1024  # a module status block is a few hundred bytes
 
 
-def create_app(config: Config | None = None) -> FastAPI:
+def create_app(config: Config | None = None, port: int | None = None) -> FastAPI:
+    """`port`: the port this app is served on, when it is not `web.port`."""
     config = config or Config.load()
 
     # Job queue + background worker; periodic rescan scheduler. Both start with
@@ -80,7 +83,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     events=bus, services=services)
     library = LibraryService(config, db, bus, services)
     scheduler = Scheduler(config, library.scan_and_label, events=bus)
-    registrar = Registrar(config)   # tells Marcarr, when configured, that Doblarr uses it
+    registrar = Registrar(config, port)   # tells Marcarr, when configured, that Doblarr uses it
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -197,6 +200,20 @@ def create_app(config: Config | None = None) -> FastAPI:
     api.include_router(adaptive_routes.build_router(config, store, bus))
     api.include_router(watch_routes.build_router(config, store))
     app.include_router(api)
+
+    @app.post(MARCARR_HOOK)
+    async def marcarr_hook(request: Request):
+        """Marcarr's "modules.changed" call. No API key: Marcarr has none of ours;
+        the signature over the body, made with the registration's secret, is the
+        credential, and nothing is read from an unsigned call."""
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MARCARR_HOOK_BYTES:
+                raise StarletteHTTPException(413, "the body is too large")
+        if not registrar.webhook(body, request.headers):
+            raise StarletteHTTPException(401, "missing or invalid signature")
+        return {"ok": True}
 
     # index.html and the public files keep their names across updates, so they
     # revalidate ("no-cache" still answers unchanged files with a 304 from

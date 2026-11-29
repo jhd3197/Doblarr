@@ -91,6 +91,9 @@ def read(config, ident: dict, video: Path) -> tuple[dict | None, str]:
            "cuts": len(rows) - 1, "marcarr": source}
     if doc.steps.get("scenes") == "done" and scene_cuts:
         out["scenes"] = scene_cuts
+        degraded = marcarr_app.degraded_note("scenes")
+        if degraded:    # used all the same: our own lines hold the boundaries
+            source["degraded"] = degraded
     else:
         source["scenes"] = _why("Marcarr has no scenes for this file yet", "scenes")
         log.warning("vision: %s (%s), grouping them locally", source["scenes"], video.name)

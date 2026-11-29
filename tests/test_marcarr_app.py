@@ -1,15 +1,17 @@
-"""Registering with Marcarr as an app, against a stand-in `marcarr.client`: no
-network, no Marcarr server and no marcarr install."""
+"""Registering with Marcarr as an app: the real `marcarr.client`, with Marcarr's
+HTTP answers played by a stand-in. No network and no Marcarr server."""
 
+import hashlib
+import hmac
+import json
 import logging
-import sys
 import threading
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 import doblarr
@@ -19,51 +21,63 @@ from doblarr.errors import InvalidSettings
 from doblarr.server import create_app
 
 URL = "http://m:7470"
-
-
-class APIError(Exception):
-    def __init__(self, message, status=None):
-        super().__init__(message)
-        self.status = status
+SECRET = "harbor-lights-hook-secret"
+ON = {"status": "available", "enabled": True, "state": "on", "detail": "", "install": "",
+      "effective": "on", "reason": "", "blocked_by": [], "degraded_by": []}
 
 
 def module(**fields):
-    base = {"status": "available", "enabled": True, "state": "on", "detail": "", "install": ""}
-    return SimpleNamespace(**{**base, **fields})
+    return {**ON, **fields}
 
 
-class Handle:
-    """Stands in for marcarr.client.AppHandle."""
+OFF = module(enabled=False, state="forced_off", effective="forced_off",
+             detail="Turned off in Settings", reason="Turned off in Settings")
+DEGRADED = module(effective="degraded", degraded_by=["subtitles"],
+                  reason="Runs without subtitles: subtitles is turned off in Settings")
+BLOCKED = module(enabled=False, state="blocked", effective="blocked", blocked_by=["shots"],
+                 detail="Needs shots is turned off in Settings",
+                 reason="Needs shots is turned off in Settings")
 
-    def __init__(self, needs, modules):
-        self.reply = SimpleNamespace(modules={n: modules.get(n, module()) for n in needs})
-        self.last_error = None
-        self.stopped = False
 
-    def stop(self):
-        self.stopped = True
+class Reply:
+    def __init__(self, status, body):
+        self.status_code, self.headers = status, {}
+        self.content = json.dumps(body).encode()
+        self.text = self.content.decode()
+
+    def json(self):
+        return json.loads(self.content)
 
 
 @pytest.fixture
 def upstream(monkeypatch):
-    """`marcarr.client.register_app`: records its calls, raises what `fail` holds
-    (one per call), and answers with `modules`."""
-    state = SimpleNamespace(calls=[], handles=[], fail=[], modules={})
+    """Marcarr's side of POST /apps/register: records each call, answers what `fail`
+    holds first (an exception, or (status, detail)), then with `modules`."""
+    state = SimpleNamespace(calls=[], fail=[], modules={}, kwargs=[], gate=None)
 
-    def register_app(**kwargs):
-        state.calls.append(kwargs)
+    def request(session, method, url, **kwargs):
+        if state.gate is not None:
+            state.gate.wait(5)
+        body = kwargs.get("json") or {}
+        state.calls.append({"method": method, "url": url, "key": session.headers.get("X-Api-Key"),
+                            "timeout": kwargs.get("timeout"), **body})
         if state.fail:
-            raise state.fail.pop(0)
-        state.handles.append(Handle(kwargs["needs"], state.modules))
-        return state.handles[-1]
+            answer = state.fail.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return Reply(answer[0], {"detail": answer[1]})
+        return Reply(200, {
+            "app": {"name": body["name"], "needs": body["needs"]}, "webhook_secret": SECRET,
+            "modules": {n: state.modules.get(n, ON) for n in body["needs"]}})
 
-    client = types.ModuleType("marcarr.client")
-    client.register_app = register_app
-    client.APIError = APIError
-    package = types.ModuleType("marcarr")
-    package.client = client
-    monkeypatch.setitem(sys.modules, "marcarr", package)
-    monkeypatch.setitem(sys.modules, "marcarr.client", client)
+    real = marcarr_app.upstream.register_app
+
+    def register_app(*args, **kwargs):
+        state.kwargs.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(marcarr_app.upstream, "register_app", register_app)
     monkeypatch.setattr(marcarr_app, "FIRST_RETRY", 0.01)
     monkeypatch.setattr(marcarr_app, "MAX_RETRY", 0.02)
     return state
@@ -95,23 +109,47 @@ def registrar(tmp_path):
         r.stop()
 
 
+def registered(r):
+    """Registered, and the thread has handed over the heartbeat handle."""
+    until(lambda: r.status()["registered"] and r._handle is not None)
+    return r._handle
+
+
 @pytest.mark.parametrize("conn", [{}, {"api_key": "mk_harbor"}, {"url": URL}])
 def test_nothing_starts_until_a_url_and_a_key_are_set(upstream, registrar, conn):
     r = registrar(**conn)
     r.start()
     assert r._thread is None and upstream.calls == []
     assert r.status() == {"configured": False, "registered": False, "error": "", "needs": [],
-                          "modules": {}}
+                          "last_heartbeat": None, "modules": {}}
 
 
-def test_it_registers_as_doblarr_with_a_heartbeat(upstream, registrar):
+def test_it_registers_through_register_app_with_a_heartbeat_and_a_callback(upstream, registrar):
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
-    until(lambda: r.status()["registered"])
-    assert upstream.calls == [{"name": "doblarr", "needs": [], "url": URL, "api_key": "mk_harbor",
-                               "version": doblarr.__version__, "heartbeat": True}]
-    assert r.status() == {"configured": True, "registered": True, "error": "", "needs": [],
-                          "modules": {}}
+    handle = registered(r)
+    kwargs = upstream.kwargs[0]
+    assert callable(kwargs.pop("on_reply")) and kwargs.pop("client").timeout == 10
+    assert kwargs == {"version": doblarr.__version__, "heartbeat": True, "retries": None,
+                      "backoff": 0.01, "max_backoff": 0.02, "timeout": 10,
+                      "retry_statuses": {401, 403, 409},
+                      "base_url": "auto", "port": 6363, "webhook_url": "/hooks/marcarr"}
+    assert upstream.calls == [{
+        "method": "POST", "url": URL + "/api/v1/apps/register", "key": "mk_harbor",
+        "timeout": 10, "name": "doblarr", "version": doblarr.__version__, "needs": [],
+        "base_url": "auto", "port": 6363, "webhook_url": "/hooks/marcarr"}]
+    assert handle.thread.is_alive()     # Marcarr's own heartbeat thread
+    assert r.status() == {
+        "configured": True, "registered": True, "error": "", "needs": [], "modules": {},
+        "last_heartbeat": handle.last_heartbeat.isoformat(timespec="seconds")}
+
+
+def test_the_callback_names_the_port_the_server_listens_on(upstream, tmp_path):
+    r = marcarr_app.Registrar(config(tmp_path, url=URL, api_key="mk_harbor"), port=7001)
+    r.start()
+    registered(r)
+    r.stop()
+    assert upstream.calls[0]["port"] == 7001
 
 
 def test_the_register_key_wins_and_the_api_key_is_the_fallback(tmp_path):
@@ -130,95 +168,128 @@ def test_needs_are_the_modules_the_visual_pass_reads_and_only_while_it_reads_the
     assert marcarr_app.needs(on) == []
 
 
-def test_the_first_registration_is_retried_while_marcarr_is_down(upstream, registrar, caplog):
-    upstream.fail = [APIError("Marcarr unreachable: ConnectionError"), OSError("boom")]
+def test_the_first_registration_is_retried_while_marcarr_is_down_or_refuses(upstream, registrar,
+                                                                           caplog):
+    upstream.fail = [requests.ConnectionError("refused"), (503, "starting"), (401, "bad key"),
+                     (403, "this key lacks apps:register"), (409, "registered with another key")]
     r = registrar(url=URL, api_key="mk_harbor")
-    with caplog.at_level(logging.WARNING, logger="doblarr.marcarr"):
+    with caplog.at_level(logging.WARNING, logger="marcarr"):
         r.start()
-        until(lambda: r.status()["registered"])
-    assert len(upstream.calls) == 3 and r.status()["error"] == ""
-    assert "not registered (trying again" in caplog.text
+        registered(r)
+    assert len(upstream.calls) == 6 and r.status()["error"] == ""
+    assert "trying again" in caplog.text
 
 
-def test_a_refused_key_is_reported_and_stops_with_the_registrar(upstream, registrar):
-    upstream.fail = [APIError("Marcarr returned HTTP 403: this key lacks apps:register", 403)] * 500
+def test_a_refused_key_is_reported_and_stop_ends_the_retries(upstream, registrar):
+    upstream.fail = [(403, "this key lacks apps:register")] * 5000
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
-    until(lambda: len(upstream.calls) >= 2)
+    until(lambda: len(upstream.calls) >= 2 and r.status()["error"])
     status = r.status()
     assert not status["registered"] and "apps:register" in status["error"]
     thread = r._thread
-    r.stop()
+    r.stop()                    # returns at once; the thread ends at its next try
+    thread.join(timeout=5)
     assert not thread.is_alive()
+    calls = len(upstream.calls)
+    time.sleep(0.1)
+    assert len(upstream.calls) == calls and r.status()["error"] == ""
 
 
-def test_a_missing_install_is_reported_once_and_not_retried(monkeypatch, registrar):
-    monkeypatch.setitem(sys.modules, "marcarr", None)   # makes the import fail
-    monkeypatch.setattr(marcarr_app, "FIRST_RETRY", 0.01)
+def test_a_refusal_that_waiting_cannot_fix_is_kept_and_not_retried(upstream, registrar):
+    upstream.fail = [(404, "Not Found")]    # a Marcarr older than app registration
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
     r._thread.join(timeout=5)
-    assert not r._thread.is_alive()
-    assert 'pip install "doblarr[marcarr]"' in r.status()["error"]
+    assert len(upstream.calls) == 1
+    assert r.status()["error"] == "Marcarr returned HTTP 404: Not Found"
     assert r.status()["configured"] and not r.status()["registered"]
 
 
-def test_module_status_and_why_a_needed_module_does_not_run(upstream, registrar):
-    upstream.modules = {"scenes": module(enabled=False, state="forced_off",
-                                         detail="Turned off in Settings")}
+def test_a_refused_callback_address_registers_without_it(upstream, registrar):
+    upstream.fail = [(400, "app base_url: link-local addresses are not called")]
+    r = registrar(url=URL, api_key="mk_harbor")
+    r.start()
+    registered(r)
+    assert [c.get("webhook_url") for c in upstream.calls] == ["/hooks/marcarr", ""]
+    assert upstream.calls[1]["base_url"] == "" and "port" not in upstream.calls[1]
+    assert r.status()["error"] == ""
+
+
+def test_module_status_blocked_is_off_and_degraded_still_counts_as_running(upstream, registrar):
+    upstream.modules = {"shots": DEGRADED, "scenes": BLOCKED}
     r = registrar(url=URL, api_key="mk_harbor", use_for_vision=True)
     r.start()
-    until(lambda: r.status()["registered"])
+    registered(r)
     assert r.status()["needs"] == ["shots", "scenes"]
-    assert r.status()["modules"] == {
-        "shots": {"status": "available", "enabled": True, "state": "on", "detail": "",
-                  "install": ""},
-        "scenes": {"status": "available", "enabled": False, "state": "forced_off",
-                   "detail": "Turned off in Settings", "install": ""}}
+    assert r.status()["modules"] == {"shots": DEGRADED, "scenes": BLOCKED}
+    assert r.status()["modules"]["shots"]["enabled"] is True
+    # Only a module that does not run explains a fallback; a degraded one is a note.
     assert marcarr_app.module_note("shots") == ""
-    assert marcarr_app.module_note("shots", "scenes") == "scenes: Turned off in Settings"
-    upstream.handles[0].last_error = APIError("Marcarr unreachable")   # a failed heartbeat
-    assert r.status()["error"] == "Marcarr unreachable" and r.status()["registered"]
+    assert marcarr_app.module_note("shots", "scenes") == (
+        "scenes: Needs shots is turned off in Settings")
+    assert marcarr_app.degraded_note("shots", "scenes") == (
+        "shots: Runs without subtitles: subtitles is turned off in Settings")
     r.stop()
-    assert marcarr_app.module_note("scenes") == ""
+    assert marcarr_app.module_note("scenes") == "" and marcarr_app.degraded_note("shots") == ""
+
+
+def test_each_heartbeat_reply_updates_the_status_and_a_failed_one_keeps_it(upstream, registrar,
+                                                                          caplog):
+    r = registrar(url=URL, api_key="mk_harbor", use_for_vision=True)
+    r.start()
+    handle = registered(r)
+    assert r.status()["modules"]["scenes"]["enabled"]
+    handle.last_heartbeat = handle.last_heartbeat.replace(year=2001)
+    upstream.modules = {"scenes": OFF}
+    with caplog.at_level(logging.INFO, logger="doblarr.marcarr"):
+        handle.beat()
+        assert r.status()["modules"]["scenes"] == OFF
+        assert not r.status()["last_heartbeat"].startswith("2001")
+        assert "scenes is not running there: Turned off in Settings" in caplog.text
+        upstream.fail = [requests.ConnectionError("refused")]
+        with pytest.raises(marcarr_app.upstream.APIError):
+            handle.beat()
+        assert r.status()["error"] == "Marcarr unreachable: ConnectionError"
+        assert r.status()["registered"] and r.status()["modules"]["scenes"] == OFF
+        upstream.modules = {"scenes": DEGRADED}
+        handle.beat()
+        assert r.status()["error"] == "" and r.status()["modules"]["scenes"] == DEGRADED
+        assert "scenes runs there, with less to go on: Runs without subtitles" in caplog.text
+        upstream.modules = {}
+        handle.beat()
+        assert "scenes is running there again" in caplog.text
 
 
 def test_a_changed_key_or_need_registers_again_and_stops_the_old_heartbeat(upstream, registrar):
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
-    until(lambda: r.status()["registered"])
+    first = registered(r)
     r.start()    # a settings save that changed nothing here
-    assert len(upstream.calls) == 1 and not upstream.handles[0].stopped
+    assert len(upstream.calls) == 1 and first.thread.is_alive()
     r.config.apply_and_save({"marcarr": {"register_key": "mk_register", "use_for_vision": True}})
     r.start()
-    until(lambda: len(upstream.handles) == 2 and r.status()["registered"])
-    assert upstream.handles[0].stopped and not upstream.handles[1].stopped
-    assert upstream.calls[1]["api_key"] == "mk_register"
+    until(lambda: len(upstream.calls) == 2)
+    second = registered(r)
+    assert not first.thread.is_alive() and second.thread.is_alive()
+    assert upstream.calls[1]["key"] == "mk_register"
     assert upstream.calls[1]["needs"] == ["shots", "scenes"]
     r.config.apply_and_save({"marcarr": {"url": ""}})
     r.start()
-    assert upstream.handles[1].stopped and not r.status()["configured"]
+    assert not second.thread.is_alive() and not r.status()["configured"]
 
 
-def test_a_registration_that_lands_after_stop_is_stopped(upstream, registrar, monkeypatch):
-    gate, entered = threading.Event(), threading.Event()
-    real = sys.modules["marcarr.client"].register_app
-
-    def slow(**kwargs):
-        entered.set()
-        gate.wait(5)
-        return real(**kwargs)
-
-    monkeypatch.setattr(sys.modules["marcarr.client"], "register_app", slow)
-    monkeypatch.setattr(marcarr_app, "JOIN_TIMEOUT", 0.01)
+def test_a_registration_that_lands_after_stop_is_stopped(upstream, registrar):
+    upstream.gate = threading.Event()
     r = registrar(url=URL, api_key="mk_harbor")
     r.start()
-    entered.wait(5)
     thread = r._thread
     r.stop()
-    gate.set()
+    upstream.gate.set()
     thread.join(timeout=5)
-    assert upstream.handles[0].stopped and not r.status()["registered"]
+    assert not thread.is_alive() and len(upstream.calls) == 1
+    assert not r.status()["registered"] and r._handle is None
+    assert not [t for t in threading.enumerate() if t.name == "marcarr-heartbeat-doblarr"]
 
 
 # -- the server ---------------------------------------------------------------
@@ -231,7 +302,7 @@ def _server_config(tmp_path, **conn):
 
 
 def test_the_server_starts_and_answers_while_marcarr_refuses(upstream, tmp_path):
-    upstream.fail = [APIError("Marcarr returned HTTP 401: bad key", 401)] * 500
+    upstream.fail = [(401, "bad key")] * 5000
     with TestClient(create_app(_server_config(tmp_path, url=URL, api_key="mk_harbor"))) as c:
         assert c.get("/api/health", headers={"X-Api-Key": "door"}).status_code == 200
         until(lambda: upstream.calls)
@@ -239,21 +310,15 @@ def test_the_server_starts_and_answers_while_marcarr_refuses(upstream, tmp_path)
         until(lambda: c.get("/api/marcarr/status", headers={"X-Api-Key": "door"}).json()["error"])
         body = c.get("/api/marcarr/status", headers={"X-Api-Key": "door"}).json()
         assert body == {"configured": True, "registered": False, "needs": [], "modules": {},
-                        "error": "Marcarr returned HTTP 401: bad key"}
-
-
-def test_the_server_starts_without_the_marcarr_package(monkeypatch, tmp_path):
-    monkeypatch.setitem(sys.modules, "marcarr", None)
-    with TestClient(create_app(_server_config(tmp_path, url=URL, api_key="mk_harbor"))) as c:
-        assert c.get("/api/health", headers={"X-Api-Key": "door"}).status_code == 200
-        until(lambda: c.get("/api/marcarr/status", headers={"X-Api-Key": "door"}).json()["error"])
+                        "last_heartbeat": None, "error": "Marcarr returned HTTP 401: bad key"}
 
 
 def test_status_saving_settings_and_shutdown_on_a_running_server(upstream, tmp_path):
-    upstream.modules = {"shots": module(status="missing_extra", enabled=False,
-                                        state="unavailable", detail="shots needs marcarr[analysis]",
-                                        install='pip install "marcarr[analysis]"')}
-    app = create_app(_server_config(tmp_path))
+    upstream.modules = {"shots": module(
+        status="missing_extra", enabled=False, state="unavailable", effective="unavailable",
+        detail="shots needs marcarr[analysis]", reason="shots needs marcarr[analysis]",
+        install='pip install "marcarr[analysis]"')}
+    app = create_app(_server_config(tmp_path), port=7001)
     with TestClient(app) as c:
         c.headers["X-Api-Key"] = "door"
         assert c.get("/api/marcarr/status").json()["configured"] is False
@@ -262,17 +327,75 @@ def test_status_saving_settings_and_shutdown_on_a_running_server(upstream, tmp_p
             "url": URL, "api_key": "mk_harbor", "register_key": "mk_register",
             "use_for_vision": True}}).json()["config"]["marcarr"]
         assert saved["register_key"] == SECRET_SENTINEL and saved["api_key"] == SECRET_SENTINEL
-        until(lambda: c.get("/api/marcarr/status").json()["registered"])
+        handle = registered(app.state.marcarr)
         body = c.get("/api/marcarr/status").json()
         assert body["needs"] == ["shots", "scenes"] and body["error"] == ""
-        assert body["modules"]["shots"] == {
-            "status": "missing_extra", "enabled": False, "state": "unavailable",
-            "detail": "shots needs marcarr[analysis]", "install": 'pip install "marcarr[analysis]"'}
-        assert body["modules"]["scenes"]["enabled"] is True
-        assert "mk_" not in str(body)
-        assert upstream.calls[0]["api_key"] == "mk_register"
-        assert not upstream.handles[0].stopped
-    assert upstream.handles[0].stopped    # the heartbeat ends with the server
+        assert body["last_heartbeat"]
+        assert body["modules"]["shots"] == upstream.modules["shots"]
+        assert body["modules"]["scenes"] == ON
+        assert "mk_" not in str(body) and SECRET not in str(body)
+        assert upstream.calls[0]["key"] == "mk_register" and upstream.calls[0]["port"] == 7001
+        assert handle.thread.is_alive()
+    assert not handle.thread.is_alive()    # the heartbeat ends with the server
+
+
+# -- Marcarr's callback -------------------------------------------------------
+
+def signed(body: bytes, secret: str = SECRET, at: float | None = None) -> dict:
+    stamp = str(int(time.time() if at is None else at))
+    digest = hmac.new(secret.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return {"X-Marcarr-Timestamp": stamp, "X-Marcarr-Signature-V2": "sha256=" + digest,
+            "X-Marcarr-Event": "modules.changed", "Content-Type": "application/json"}
+
+
+def changed(**modules) -> bytes:
+    return json.dumps({"event": "modules.changed", "app": "doblarr", "modules": modules}).encode()
+
+
+def test_a_signed_callback_updates_the_module_status_without_an_api_key(upstream, tmp_path):
+    app = create_app(_server_config(tmp_path, url=URL, api_key="mk_harbor", use_for_vision=True))
+    with TestClient(app) as c:
+        body = changed(shots=ON, scenes=BLOCKED)
+        registered(app.state.marcarr)
+        key = {"X-Api-Key": "door"}
+        assert c.get("/api/marcarr/status", headers=key).json()["modules"]["scenes"] == ON
+        calls = len(upstream.calls)
+        assert c.post("/hooks/marcarr", content=body, headers=signed(body)).json() == {"ok": True}
+        status = c.get("/api/marcarr/status", headers=key).json()
+        assert status["modules"] == {"shots": ON, "scenes": BLOCKED} and status["registered"]
+        assert marcarr_app.module_note("scenes") == "scenes: Needs shots is turned off in Settings"
+        assert len(upstream.calls) == calls     # read from the call itself, Marcarr is not asked
+        # Another event, or another app's, is accepted and changes nothing.
+        other = json.dumps({"event": "job.done", "modules": {}}).encode()
+        assert c.post("/hooks/marcarr", content=other, headers=signed(other)).status_code == 200
+        assert c.get("/api/marcarr/status", headers=key).json()["modules"]["scenes"] == BLOCKED
+
+
+def test_a_callback_without_marcarrs_signature_is_refused(upstream, tmp_path):
+    app = create_app(_server_config(tmp_path, url=URL, api_key="mk_harbor", use_for_vision=True))
+    with TestClient(app) as c:
+        registered(app.state.marcarr)
+        body = changed(shots=OFF, scenes=OFF)
+        v1 = "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+        for headers in (
+                {}, {"X-Api-Key": "door"},                      # our own key is not a signature
+                signed(body, "another-secret"),
+                signed(changed(shots=ON)),                      # signed for another body
+                signed(body, at=time.time() - 3600),            # a replay of an old call
+                {"X-Marcarr-Signature": v1}):                   # the version without a timestamp
+            r = c.post("/hooks/marcarr", content=body, headers=headers)
+            assert r.status_code == 401 and r.json() == {"error": "missing or invalid signature"}
+        big = b"x" * (64 * 1024 + 1)
+        assert c.post("/hooks/marcarr", content=big, headers=signed(big)).status_code == 413
+        status = c.get("/api/marcarr/status", headers={"X-Api-Key": "door"}).json()
+        assert status["modules"] == {"shots": ON, "scenes": ON}
+
+
+def test_a_callback_is_refused_while_nothing_is_registered(upstream, tmp_path):
+    with TestClient(create_app(_server_config(tmp_path))) as c:
+        body = changed(shots=OFF)
+        assert c.post("/hooks/marcarr", content=body, headers=signed(body, "")).status_code == 401
+        assert c.post("/hooks/marcarr", content=body, headers=signed(body)).status_code == 401
 
 
 # -- the register key is a secret ---------------------------------------------
@@ -300,11 +423,10 @@ def test_the_fallback_warning_and_the_shots_record_say_why(upstream, registrar, 
     from doblarr.vision import faces, media, pipeline
     from doblarr.vision import marcarr as vision_marcarr
 
-    upstream.modules = {"shots": module(enabled=False, state="forced_off",
-                                        detail="Turned off in Settings")}
+    upstream.modules = {"shots": OFF, "scenes": DEGRADED}   # degraded adds nothing to the reason
     r = registrar(url=URL, api_key="mk_harbor", use_for_vision=True)
     r.start()
-    until(lambda: r.status()["registered"])
+    registered(r)
 
     class Client:
         def __init__(self, url, api_key):

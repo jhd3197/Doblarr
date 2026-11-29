@@ -155,16 +155,23 @@ test('the Hardware tab shows the probe and offers its devices', async ({ page })
 test('the Marcarr group shows the registration status read-only', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   await page.route('**/api/marcarr/status', route => route.fulfill({ json: {
-    configured: true, registered: true, error: '', needs: ['shots', 'scenes'],
+    configured: true, registered: true, error: '', needs: ['shots', 'scenes', 'faces'],
+    last_heartbeat: '2026-03-04T05:06:07+00:00',
     modules: {
-      shots: { status: 'available', enabled: true, state: 'on', detail: 'On in Settings', install: '' },
-      scenes: { status: 'available', enabled: false, state: 'forced_off', detail: 'Turned off in Settings', install: '' },
+      shots: { status: 'available', enabled: true, state: 'on', detail: 'On in Settings', install: '',
+        effective: 'on', reason: 'On in Settings', blocked_by: [], degraded_by: [] },
+      scenes: { status: 'available', enabled: true, state: 'on', detail: '', install: '',
+        effective: 'degraded', reason: '', blocked_by: [], degraded_by: ['subtitles'] },
+      faces: { status: 'available', enabled: false, state: 'blocked', detail: 'Needs shots is turned off in Settings', install: '',
+        effective: 'blocked', reason: 'Needs shots is turned off in Settings', blocked_by: ['shots'], degraded_by: [] },
     } } }));
   await page.goto('/settings/connections');
   const status = page.locator('#marcarrStatus');
   await expect(status).toContainText('Registered with Marcarr.');
+  await expect(status).toContainText('Last heartbeat: ');
   await expect(status).toContainText('shots: on');
-  await expect(status).toContainText('scenes: forced_off. Turned off in Settings');
+  await expect(status).toContainText('scenes: on, degraded. Runs without subtitles');
+  await expect(status).toContainText('faces: blocked. Needs shots is turned off in Settings');
   await expect(status.locator('input, button')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

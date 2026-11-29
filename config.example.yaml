@@ -84,7 +84,7 @@ voicestudio:
   timeout_seconds: 1800
   directable_engines: []        # engines you've heard follow a delivery direction
 
-# Marcarr (optional media analysis service). Needs: pip install "doblarr[marcarr]"
+# Marcarr (optional media analysis service).
 marcarr:
   url: ""                       # e.g. http://127.0.0.1:7470; empty leaves it unused
   api_key: ""                   # required with a url; or env DOBLARR_MARCARR_API_KEY
@@ -100,6 +100,10 @@ marcarr:
   # the "apps:register" scope. With use_for_vision on it also says it needs the
   # shots and scenes modules, which turns them on in Marcarr and analyses the
   # library for them. Doblarr starts and runs the same when Marcarr is down.
+  # Marcarr tells Doblarr when a module is turned on or off there, with a signed
+  # call to http://<the address Doblarr registered from>:<web.port>/hooks/marcarr.
+  # If Marcarr cannot reach that address, the status is as old as the last
+  # registration (every 6 hours).
 
 # Translation
 translate:
