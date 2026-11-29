@@ -14,7 +14,6 @@ dependencies = [
     "requests>=2.31",
     "PyYAML>=6.0",
     "pysubs2>=1.6",
-    "tenacity>=8",
     "fastapi>=0.110",
     "uvicorn>=0.27",
     "pydantic>=2",

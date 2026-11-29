@@ -176,3 +176,83 @@ def test_retry_after_is_capped(monkeypatch):
                                FakeResp(200, json_data=[])], fast_sleep=False)
     RadarrClient("http://r", "k").list_movies()
     assert slept == [RadarrClient.max_wait]
+
+
+# -- on Marcarr's BaseClient: what Doblarr keeps on top of it -----------------
+
+def test_the_clients_are_marcarrs_with_doblarrs_errors():
+    from marcarr.common import clients as shared
+    from marcarr.common.errors import ClientError
+
+    from doblarr.clients.base import ArrClient
+    from doblarr.clients.sonarr import SonarrClient
+
+    assert issubclass(ArrClient, shared.BaseClient) and issubclass(RadarrError, ClientError)
+    assert issubclass(PlexClient, shared.PlexClient) and PlexClient.find is shared.PlexClient.find
+    assert issubclass(RadarrClient, shared.RadarrClient)
+    assert issubclass(SonarrClient, shared.SonarrClient)
+
+
+def test_an_error_names_the_service_status_method_path_and_body(monkeypatch):
+    mock_session(monkeypatch, [FakeResp(404)])
+    try:
+        RadarrClient("http://r", "k").list_movies()
+        raise AssertionError("expected RadarrError")
+    except RadarrError as exc:
+        assert str(exc) == "Radarr 404 on GET /api/v3/movie: body"
+
+
+def test_unreachable_names_the_address_and_the_cause(monkeypatch):
+    mock_session(monkeypatch, [requests.ReadTimeout("read timed out after 600 s")])
+    try:
+        VoiceboxClient("http://v").health()
+        raise AssertionError("expected VoiceboxError")
+    except VoiceboxError as exc:
+        assert str(exc) == "voicebox unreachable at http://v: read timed out after 600 s"
+        assert isinstance(exc.__cause__, requests.ReadTimeout)
+
+
+def test_each_retry_is_a_warning_on_doblarrs_logger(monkeypatch, caplog):
+    import logging
+    mock_session(monkeypatch, [FakeResp(503), FakeResp(200, json_data=[])])
+    with caplog.at_level(logging.WARNING):
+        RadarrClient("http://r", "k").list_movies()
+    lines = [(r.name, r.levelname, r.getMessage()) for r in caplog.records]
+    assert lines == [("doblarr.clients.base", "WARNING",
+                      "Retrying Radarr in 0 seconds (retry 1 of 2) as it raised RadarrError: "
+                      "Radarr 503 on GET /api/v3/movie: body")]
+
+
+def test_a_post_is_retried_like_any_other_verb(monkeypatch):
+    calls = mock_session(monkeypatch, [FakeResp(502), FakeResp(200, json_data={"text": "si"})])
+    assert VoiceboxClient("http://v").llm_generate("hola") == "si"
+    assert [c["method"] for c in calls] == ["POST", "POST"]
+
+
+def test_a_403_is_not_retried_and_keeps_its_status(monkeypatch):
+    calls = mock_session(monkeypatch, [FakeResp(403)])
+    try:
+        PlexClient("http://p", "tok").add_label("1", 2, "rk-7", "needs-dub")
+        raise AssertionError("expected PlexError")
+    except PlexError as exc:
+        assert exc.status == 403 and "Plex 403 on PUT /library/sections/1/all" in str(exc)
+    assert len(calls) == 1
+
+
+def test_plex_calls_keep_their_shapes_and_timeouts(monkeypatch):
+    listing = {"MediaContainer": {"Metadata": [
+        {"ratingKey": "7", "title": "Harbor Lights", "year": 2019, "Label": [{"tag": "dub"}]},
+        {"ratingKey": "8", "title": "Harbor Lights", "year": 2021}]}}
+    resp = FakeResp(200, json_data=listing, headers={"Content-Type": "image/png"})
+    calls = mock_session(monkeypatch, [resp])
+    plex = PlexClient("http://p", "tok", timeout=30)
+    assert plex.find("1", 2, "harbor lights", 2021) == {
+        "ratingKey": "8", "title": "Harbor Lights", "year": 2021, "labels": []}
+    assert plex.find("1", 2, "Harbor Lights", None)["labels"] == ["dub"]
+    assert plex.items_with_label("1", 2, "dub")[0] == {
+        "ratingKey": "7", "title": "Harbor Lights", "year": 2019}
+    assert len(plex.section_items("1")) == 2 and len(plex.leaves("7")) == 2
+    assert plex.metadata("7")["ratingKey"] == "7"
+    assert plex.image("/library/metadata/7/thumb") == (b"data", "image/png")
+    assert [c["timeout"] for c in calls] == [30, 30, 30, 120, 60, 30, 30]
+    assert calls[-1]["headers"] == {"Accept": "image/*"}

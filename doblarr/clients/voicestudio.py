@@ -40,7 +40,7 @@ class VoiceStudioClient(SpeechClient):
     service = "VoiceStudio"
     error_cls = VoiceStudioError
 
-    def __init__(self, base_url: str, timeout: int = 600, api_key: str | None = None,
+    def __init__(self, base_url: str, timeout: float = 600, api_key: str | None = None,
                  directable_engines=()):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         super().__init__(base_url, timeout=timeout, headers=headers)
@@ -77,7 +77,7 @@ class VoiceStudioClient(SpeechClient):
         return row.get("supports_cloning") if row else None
 
     # -- service ----------------------------------------------------------
-    def health(self, timeout: int = 15) -> dict:
+    def health(self, timeout: float = 15) -> dict:
         return self._get("/health", timeout=timeout)
 
     def transcribe(self, audio: Path, language: str | None = None) -> dict:
@@ -101,7 +101,7 @@ class VoiceStudioClient(SpeechClient):
                     description: str = "") -> str:
         # VoiceStudio profiles have no free-text description field.
         # Not retried: a retry after a lost response would create a second profile.
-        data = self._attempt(
+        data = self._once(
             "POST", "/profiles",
             files={"ref_audio": (sample.name, sample.read_bytes(), "audio/wav")},
             data={"name": name, "ref_text": reference_text, "language": language,
@@ -109,7 +109,7 @@ class VoiceStudioClient(SpeechClient):
         ).json()
         profile_id = data.get("id")
         if not profile_id:
-            raise self._error(f"no profile id in response: {data}")
+            raise self._fail(f"no profile id in response: {data}")
         return profile_id
 
     # -- generation -------------------------------------------------------
@@ -129,7 +129,7 @@ class VoiceStudioClient(SpeechClient):
             payload["seed"] = seed
         if instruct:
             payload["instruct"] = instruct
-        return self._request("POST", "/v1/audio/speech", json=payload).content
+        return self._send_raw("POST", "/v1/audio/speech", json=payload).content
 
     def generate(self, profile_id: str, text: str, language: str, seed: int | None = None,
                  model_size: str | None = None, engine: str | None = None,
@@ -152,7 +152,7 @@ class VoiceStudioClient(SpeechClient):
     def _future(self, generation_id: str) -> Future:
         future = self._pending.get(generation_id)
         if future is None:
-            raise self._error(f"generation {generation_id} is unknown or expired", status=404)
+            raise self._fail(f"generation {generation_id} is unknown or expired", status=404)
         return future
 
     def generation_status(self, generation_id: str) -> dict:
@@ -166,7 +166,7 @@ class VoiceStudioClient(SpeechClient):
     def fetch_audio(self, generation_id: str) -> bytes:
         future = self._future(generation_id)
         if not future.done():
-            raise self._error(f"generation {generation_id} is not finished", status=409)
+            raise self._fail(f"generation {generation_id} is not finished", status=409)
         return future.result()
 
     def synthesize_to_file(self, profile_id: str, text: str, language: str, dest: Path,
