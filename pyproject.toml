@@ -20,6 +20,11 @@ dependencies = [
     "pydantic>=2",
     "prompture[anthropic]>=1.13.6",  # structured AI translation; 1.13.6 adds the AniList reader
     "scikit-learn>=1.3",             # groups an episode's lines into voices (doblarr/speakers.py)
+    # Marcarr's typed client (doblarr/clients/marcarr.py, app registration) and its
+    # shared file helpers (doblarr/fileio.py). The plain package has no numpy, Pillow
+    # or media models; it asks for uvicorn[standard], which adds uvloop, httptools,
+    # websockets, watchfiles and python-dotenv to plain uvicorn.
+    "marcarr>=0.3,<0.4",
 ]
 
 [project.optional-dependencies]
@@ -42,10 +47,10 @@ vision = [
 emotion = [
     "funasr>=1.2",
 ]
-# Optional: read shots, scenes and faces from a running Marcarr (doblarr/clients/marcarr.py).
-# The plain package is the typed client: no numpy, Pillow or media models.
+# Marcarr is a core dependency now; the extra is kept so that
+# `pip install "doblarr[marcarr]"` from older instructions still works.
 marcarr = [
-    "marcarr>=0.2,<0.3",
+    "marcarr>=0.3,<0.4",
 ]
 dev = [
     "pytest>=8",

@@ -1,5 +1,5 @@
 """Shots and scenes read from Marcarr, and the local fallback. Marcarr is a
-stand-in client: no network and no marcarr install."""
+stand-in client: no network."""
 
 import logging
 from pathlib import Path
@@ -163,3 +163,13 @@ def test_the_visual_pass_computes_shots_itself_when_marcarr_is_off_or_fails(
     after = _run(tmp_path, monkeypatch, settings())
     assert after["method"] == "ffmpeg-scene/1" and "scenes" not in after
     assert upstream.asked == ["0ffee00h"]
+
+
+def test_scenes_marcarr_grouped_without_subtitles_are_used_and_say_so(upstream, monkeypatch):
+    from doblarr import marcarr_app
+
+    monkeypatch.setattr(marcarr_app, "degraded_note",
+                        lambda *modules: "scenes: Runs without subtitles")
+    found = marcarr.shots(settings(), {"content_key": KEY}, Path("ep.mkv"))
+    assert found["scenes"] and found["marcarr"]["degraded"] == "scenes: Runs without subtitles"
+    assert pipeline._source_note(found) == {}   # a note, not a reason Marcarr was not used

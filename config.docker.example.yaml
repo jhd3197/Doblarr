@@ -55,6 +55,9 @@ compute:
 # marcarr:
 #   url: http://marcarr:7470
 #   api_key: ""                 # Marcarr's key; required, the container is not loopback
+#   register_key: ""            # optional key with only the "apps:register" scope; empty uses
+#                               # api_key. Or env DOBLARR_MARCARR_REGISTER_KEY
+#   use_for_vision: false       # read shots and scenes from Marcarr
 
 translate:
   # The episode's own dub in the target language, when the file has one:

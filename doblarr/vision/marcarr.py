@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .. import marcarr_app
 from ..clients.marcarr import MarcarrClient
 from ..errors import DoblarrError
 from . import media
@@ -51,8 +52,21 @@ def shots(config, ident: dict, video: Path) -> dict | None:
     """What `media.shots` returns, from Marcarr's analysis of this file, with its
     scene boundaries as `scenes` when it has them. None when Marcarr is not to
     be used or has no answer."""
+    return read(config, ident, video)[0]
+
+
+def _why(reason: str, *modules: str) -> str:
+    """The reason, with what Marcarr's register reply said when it does not run
+    the module the answer would come from."""
+    note = marcarr_app.module_note(*modules)
+    return f"{reason} (Marcarr: {note})" if note else reason
+
+
+def read(config, ident: dict, video: Path) -> tuple[dict | None, str]:
+    """`shots`, and why Marcarr was not used: empty when it was, or when it is
+    not asked at all."""
     if not enabled(config):
-        return None
+        return None, ""
     try:
         key = ident.get("content_key") or ""
         if not key:
@@ -68,14 +82,19 @@ def shots(config, ident: dict, video: Path) -> dict | None:
         info = media.probe_video(video)
     # pydantic's ValidationError is a ValueError; the rest is a reply of another shape
     except (DoblarrError, OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
-        log.warning("vision: Marcarr not used for %s, analysing locally: %s", video.name, exc)
-        return None
+        why = _why(str(exc), "shots")
+        log.warning("vision: Marcarr not used for %s, analysing locally: %s", video.name, why)
+        return None, why
     rows = media.shot_rows(cuts, info["duration"] or float(doc.video.duration or 0.0))
+    source = {"video": doc.video.id, "title": doc.title.id}
     out = {"method": METHOD, "threshold": CUT_THRESHOLD, "shots": rows, "video": info,
-           "cuts": len(rows) - 1, "marcarr": {"video": doc.video.id, "title": doc.title.id}}
+           "cuts": len(rows) - 1, "marcarr": source}
     if doc.steps.get("scenes") == "done" and scene_cuts:
         out["scenes"] = scene_cuts
+        degraded = marcarr_app.degraded_note("scenes")
+        if degraded:    # used all the same: our own lines hold the boundaries
+            source["degraded"] = degraded
     else:
-        log.warning("vision: Marcarr has no scenes for %s yet, grouping them locally",
-                    video.name)
-    return out
+        source["scenes"] = _why("Marcarr has no scenes for this file yet", "scenes")
+        log.warning("vision: %s (%s), grouping them locally", source["scenes"], video.name)
+    return out, ""

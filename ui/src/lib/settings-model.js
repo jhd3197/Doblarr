@@ -29,7 +29,9 @@ const TABS = [
       N("voicestudio.timeout_seconds", "VoiceStudio timeout (seconds)"),
       L("voicestudio.directable_engines", "VoiceStudio engines that take direction", "Comma-separated engine IDs you have heard follow a delivery direction.")]),
     group("Marcarr", [T("marcarr.url", "Marcarr URL"), T("marcarr.api_key", "Marcarr API key"),
-      B("marcarr.use_for_vision", "Use Marcarr for shots and scenes", "The visual pass reads camera cuts and scenes from Marcarr when it has analysed the same file, and works them out here otherwise.")]),
+      T("marcarr.register_key", "Marcarr register key", "Optional. A key with only Marcarr's apps:register scope, used to tell Marcarr that Doblarr is connected. Blank uses the API key."),
+      B("marcarr.use_for_vision", "Use Marcarr for shots and scenes", "The visual pass reads camera cuts and scenes from Marcarr when it has analysed the same file, and works them out here otherwise."),
+      I("marcarr", "Marcarr status")]),
   ]),
   tab("general", "General", [group("Dubbing", [
     L("general.target_languages", "Target languages", "Comma-separated language codes, such as en, es."),

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 # suite needs no Node build of the real UI (ui/dist). Set before the import.
 os.environ.setdefault("DOBLARR_UI_DIR", str(Path(__file__).parent / "fixtures" / "web"))
 
-from doblarr import hardware  # noqa: E402
+from doblarr import hardware, marcarr_app  # noqa: E402
 from doblarr.clients.base import ArrClient  # noqa: E402
 from doblarr.config import Config  # noqa: E402
 from doblarr.server import create_app  # noqa: E402
@@ -57,6 +57,15 @@ def restore_logging():
             handler.close()
     root.handlers[:] = handlers         # setup_logging also removes the ones it found
     root.setLevel(level)
+
+
+@pytest.fixture(autouse=True)
+def stop_marcarr_registration():
+    """A test that saves a Marcarr URL starts a registration thread; it must not
+    go on retrying (and logging) under the tests that follow."""
+    yield
+    if marcarr_app._active is not None:
+        marcarr_app._active.stop()
 
 
 @pytest.fixture(autouse=True)

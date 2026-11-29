@@ -1,28 +1,20 @@
 """Marcarr (media analysis) through its own typed client, `marcarr.client`.
 
-Marcarr is an optional extra, so its package is imported when a client is
-built, never at module import. Every call carries the API key: Marcarr asks
-for one from any client that is not on loopback.
+Every call carries the API key: Marcarr asks for one from any client that is
+not on loopback.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from marcarr import client as upstream
+
 from ..errors import ArrClientError, ConfigError
 
 
 class MarcarrError(ArrClientError, RuntimeError):
     pass
-
-
-def _marcarr() -> Any:
-    try:
-        from marcarr import client
-    except ImportError as exc:
-        raise ConfigError('Marcarr support is not installed: '
-                          'run `pip install "doblarr[marcarr]"`.') from exc
-    return client
 
 
 class MarcarrClient:
@@ -39,16 +31,14 @@ class MarcarrClient:
         if not api_key:
             raise ConfigError("Marcarr needs an API key (marcarr.api_key); "
                               "Doblarr never calls it without one.")
-        module = _marcarr()
-        self._api_error: type[Exception] = module.APIError
         self.base_url = base_url.rstrip("/")
-        self.client = module.MarcarrClient(base_url, api_key=api_key, timeout=timeout)
+        self.client = upstream.MarcarrClient(base_url, api_key=api_key, timeout=timeout)
 
     def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
         try:
             return getattr(self.client, name)(*args, **kwargs)
-        except self._api_error as exc:
-            raise self.error_cls(str(exc), status=getattr(exc, "status", None)) from exc
+        except upstream.APIError as exc:
+            raise self.error_cls(str(exc), status=exc.status) from exc
 
     def status(self) -> dict:
         """Version and queue state; the cheapest call that proves URL and key."""

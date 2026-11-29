@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, redirect, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { configQuery, ensure, hardwareQuery, languagesQuery, queryClient } from '../lib/queries.js';
+import { configQuery, ensure, hardwareQuery, languagesQuery, marcarrQuery, queryClient } from '../lib/queries.js';
 import { api } from '../lib/api.js';
 import { applyDeviceOptions, FIELD_BY_KEY, isBoolField, TABS } from '../lib/settings-model.js';
 import { hardwareDetails } from '../lib/hardware.js';
@@ -33,7 +33,36 @@ function HardwareInfo() {
     </div>
   );
 }
-const INFO = { hardware: HardwareInfo };
+
+// One module Doblarr needs, as Marcarr last described it. Blocked: it does not run.
+// Degraded: it runs, without an input it can do without (scenes without subtitles).
+function marcarrModule(name, m) {
+  const blocked = m.blocked_by || [], without = m.degraded_by || [];
+  const degraded = m.enabled && (m.effective === 'degraded' || without.length > 0);
+  // Marcarr's reason names the steps; the lists are the fallback when it sends none.
+  const why = m.reason || m.detail || (!m.enabled && blocked.length ? `Needs ${blocked.join(', ')}` : '')
+    || (degraded && without.length ? `Runs without ${without.join(', ')}` : '');
+  const state = !m.enabled ? (m.state || m.status) : degraded ? 'on, degraded' : 'on';
+  return `${name}: ${state}${(!m.enabled || degraded) && why ? `. ${why}` : ''}${m.install ? ` (${m.install})` : ''}`;
+}
+
+// Read-only: whether Doblarr is registered with Marcarr and which modules it needs run there.
+function MarcarrInfo() {
+  const { data: st } = useQuery(marcarrQuery);
+  if (!st) return <div className="m hw-info">Status unavailable.</div>;
+  const head = !st.configured ? 'Not configured.'
+    : st.registered ? `Registered with Marcarr${st.needs.length ? '' : '; no modules needed'}.`
+      : 'Not registered yet.';
+  return (
+    <div className="m hw-info" id="marcarrStatus">
+      <div>{head}</div>
+      {st.error && <div>Last error: {st.error}</div>}
+      {st.last_heartbeat && <div>Last heartbeat: {new Date(st.last_heartbeat).toLocaleString()}</div>}
+      {Object.entries(st.modules || {}).map(([name, m]) => <div key={name}>{marcarrModule(name, m)}</div>)}
+    </div>
+  );
+}
+const INFO = { hardware: HardwareInfo, marcarr: MarcarrInfo };
 
 function Field({ field, value, showKeys, onChange }) {
   if (field.t === 'info') {
@@ -116,6 +145,7 @@ export function Settings() {
       const data = await api('config', { method: 'POST', json: payload });
       queryClient.setQueryData(['config'], data.config);
       queryClient.invalidateQueries({ queryKey: ['library'] });  // connect.* may have changed
+      queryClient.invalidateQueries({ queryKey: ['marcarr'] });  // registers again on a new URL or key
       setVals({});
       setStatus('Saved ✓');
     } catch (err) {

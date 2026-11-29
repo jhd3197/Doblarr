@@ -26,8 +26,8 @@ services:
 
   # Optional: Marcarr next to Doblarr (media analysis; see marcarr: in the config).
   # Point Doblarr at http://marcarr:7470 and set marcarr.api_key to Marcarr's key.
-  # This image does not ship the Marcarr client yet (requirements.txt holds core
-  # dependencies only); run `pip install "marcarr>=0.2,<0.3"` in a derived image.
+  # The image ships the Marcarr client. Marcarr calls Doblarr back at
+  # http://<doblarr's address>:6363/hooks/marcarr when a module is turned on or off.
   # marcarr:
   #   image: ghcr.io/jhd3197/marcarr:latest
   #   container_name: marcarr

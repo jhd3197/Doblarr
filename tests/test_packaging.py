@@ -18,6 +18,16 @@ def test_requirements_list_every_core_dependency():
     assert _names(required) == _names(pyproject["project"]["dependencies"])
 
 
+def test_marcarr_is_a_core_dependency_from_pypi_and_the_old_extra_still_installs():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    core = [spec for spec in project["dependencies"] if spec.startswith("marcarr")]
+    assert core == ["marcarr>=0.3,<0.4"]
+    assert project["optional-dependencies"]["marcarr"] == core
+    # A direct URL in the metadata would keep a release off PyPI.
+    every = project["dependencies"] + sum(project["optional-dependencies"].values(), [])
+    assert not [spec for spec in every if "@" in spec or "git+" in spec]
+
+
 # Values the app sets on a job or a run, never a person in config.yaml, and
 # translate.locale, kept only so old files still load (it migrates).
 NOT_USER_SETTINGS = {
