@@ -4,6 +4,15 @@
 Server logs go to `<general.log_file>` (default `<work_dir>/logs/doblarr.log`)
 via a RotatingFileHandler, and uvicorn's loggers are folded into the same
 format and handlers (`uvicorn.run(..., log_config=None)` leaves them to us).
+
+The handlers, the rotation and the uvicorn folding are Marcarr's shared
+`logs.setup`, with Doblarr's line format. Three things stay Doblarr's own,
+around that call: the root handlers are replaced on every setup (Marcarr's
+keeps handlers it did not add), the level name is read Doblarr's way ("WARN"
+counts, an unknown name means INFO), and a key in a URL is masked as
+`api_key=***`. Marcarr's handlers also mask what looks like a credential
+(`token=`, a bearer token, a registered secret) with its own mark; Doblarr's
+mask runs after it, so `api_key=` keeps its three stars everywhere.
 """
 
 from __future__ import annotations
@@ -12,8 +21,10 @@ import logging
 import os
 import re
 from contextlib import suppress
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+from marcarr.common import logs
+from marcarr.common.redact import RedactFilter
 
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
 DATEFMT = "%Y-%m-%d %H:%M:%S"
@@ -31,6 +42,13 @@ def redact(text: str) -> str:
 
 class RedactApiKey(logging.Filter):
     """Masks `api_key=` values in a record's message and arguments."""
+
+    @classmethod
+    def after_shared(cls, target: logging.Filterer) -> None:
+        """Mask on `target` after Marcarr's filter, which has its own mark."""
+        if (any(isinstance(f, RedactFilter) for f in target.filters)
+                and not any(isinstance(f, cls) for f in target.filters)):
+            target.addFilter(cls())
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
@@ -90,34 +108,13 @@ def log_file_for(config) -> Path:
 
 def setup_logging(config=None, verbose: bool = False, uvicorn: bool = False) -> None:
     """Configure root logging; call once at process entry (see doblarr.cli)."""
-    level = _level(verbose)
-    fmt = logging.Formatter(FORMAT, DATEFMT)
     root = logging.getLogger()
-    root.setLevel(level)
     for handler in list(root.handlers):
         root.removeHandler(handler)
-
-    console = logging.StreamHandler()
-    console.setFormatter(fmt)
-    root.addHandler(console)
-
-    if config is not None:
-        path = log_file_for(config)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = RotatingFileHandler(path, maxBytes=MAX_BYTES,
-                                           backupCount=BACKUPS, encoding="utf-8")
-        file_handler.setFormatter(fmt)
-        root.addHandler(file_handler)
-
-    if uvicorn:
-        for name in UVICORN_LOGGERS:
-            lg = logging.getLogger(name)
-            lg.handlers.clear()
-            lg.setLevel(level)
-            lg.propagate = True
-            if not any(isinstance(f, RedactApiKey) for f in lg.filters):
-                lg.addFilter(RedactApiKey())
-        # One line per UI poll would rotate a failed job's traceback out of the
-        # file within a night; access lines appear only when debugging.
-        access_level = level if level <= logging.DEBUG else max(level, logging.WARNING)
-        logging.getLogger("uvicorn.access").setLevel(access_level)
+    # uvicorn=True: one line per UI poll would rotate a failed job's traceback out
+    # of the file within a night, so access lines appear only when debugging.
+    logs.setup(None, "doblarr", path=log_file_for(config) if config is not None else None,
+               level=_level(verbose), env_wins=True, uvicorn=uvicorn, format=FORMAT,
+               datefmt=DATEFMT, max_bytes=MAX_BYTES, backups=BACKUPS)
+    for target in (*root.handlers, *(logging.getLogger(n) for n in UVICORN_LOGGERS)):
+        RedactApiKey.after_shared(target)
