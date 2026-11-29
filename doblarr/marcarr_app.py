@@ -26,7 +26,9 @@ in `status()`.
   on Marcarr's side, without touching Doblarr. Any other refusal ends the
   thread with the error kept; saving the Marcarr settings registers again.
 - `register_app` is given the registrar's stop event and a hook for failed
-  tries: each failed try's error shows in `status()` while it keeps trying, and
+  tries: each failed try's error shows in `status()` while it keeps trying (once
+  registered, the error is the handle's `last_error`: the last failed
+  heartbeat, gone when one works again), and
   `stop()` ends the wait between tries at once; no call is made after it (one
   already on the wire ends within its timeout and its answer is dropped). The
   heartbeat waits on the same event.
@@ -125,7 +127,7 @@ class Registrar:
                                         daemon=True, name="marcarr-register")
         self._thread.start()
 
-    def _failed(self, stop: threading.Event, exc: Exception) -> None:
+    def _failed(self, stop: threading.Event, exc: BaseException) -> None:
         with self._lock:
             if not stop.is_set():
                 self._error = str(exc) or type(exc).__name__
@@ -213,9 +215,9 @@ class Registrar:
         was left out in `dropped`), and what it said about each needed module."""
         with self._lock:
             handle, reply, error, wanted = self._handle, self._reply, self._error, self._wanted
-        beat_error = handle.last_error if handle is not None else None
-        if beat_error is not None and not error:
-            error = str(beat_error) or type(beat_error).__name__
+        if handle is not None:      # registered: the handle knows the last failed heartbeat
+            failed = handle.last_error
+            error = (str(failed) or type(failed).__name__) if failed is not None else ""
         return {"configured": wanted is not None, "registered": reply is not None,
                 "error": error, "needs": list(wanted[2]) if wanted else [],
                 "last_heartbeat": handle.last_heartbeat.isoformat(timespec="seconds")
