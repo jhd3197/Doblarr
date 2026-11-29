@@ -224,6 +224,16 @@ install_app() {
       fi
       export CMAKE_ARGS="${CMAKE_ARGS:-} -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_CUDA=OFF -DWITH_OPENCL=OFF"
       pip_args+=(--prefer-binary)
+      # scikit-learn has no musllinux wheels, and its meson build does not
+      # declare that the Cython step of some modules needs the generated
+      # sklearn/metrics/_dist_metrics.pxd (mesonbuild/meson#13212). Alpine's
+      # `ninja` is samurai, which can run that step before the .pxd exists.
+      # Build it alone, with upstream ninja (it schedules the .pxd first) and
+      # one job. sklearn reads no parallelism variable of its own; the job
+      # count goes to ninja through meson-python's compile-args.
+      "$py" -m pip install "${pip_args[@]}" --target "$workdir/ninja" ninja
+      NINJA="$workdir/ninja/bin/ninja" "$py" -m pip install "${pip_args[@]}" \
+        --config-settings=compile-args=-j1 scikit-learn
       ;;
     *)
       pip_args+=(--only-binary=opencv-python,opencv-python-headless)
