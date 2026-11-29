@@ -1,9 +1,10 @@
-"""doblarr.fileio: Doblarr's own atomic writes over Marcarr's shared replace,
-and the helpers taken from marcarr.common.fileio as they are."""
+"""doblarr.fileio: Marcarr's shared file helpers under Doblarr's names, and what
+Doblarr relies on in them (bytes, file modes, no temporary file left)."""
 
 import datetime
 import os
 import sys
+import threading
 
 import marcarr.common.fileio as shared
 import pytest
@@ -15,11 +16,12 @@ def test_the_shared_helpers_are_marcarrs():
     assert fileio.replace_file is shared.replace_file
     assert fileio.read_json is shared.read_json and fileio.inside is shared.inside
     assert fileio.file_sha256 is shared.sha256_file
+    assert fileio.write_bytes is shared.atomic_write and fileio.write_text is shared.write_text
 
 
 def test_a_write_is_handed_to_the_shared_replace_which_retries_on_windows(tmp_path, monkeypatch):
     seen = []
-    monkeypatch.setattr(fileio, "replace_file",
+    monkeypatch.setattr(shared, "replace_file",
                         lambda src, dst: (seen.append(dst), os.replace(src, dst)))
     fileio.write_text(tmp_path / "notes" / "harbor.txt", "Kaito")
     assert seen == [tmp_path / "notes" / "harbor.txt"]
@@ -66,6 +68,46 @@ def test_a_written_file_is_readable_by_other_accounts_as_the_umask_allows(tmp_pa
     finally:
         os.umask(old)
     assert (tmp_path / "fragment.yml").stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_a_replaced_file_keeps_the_mode_it_had(tmp_path):
+    target = tmp_path / "cast.json"
+    target.write_text("{}", encoding="utf-8")
+    target.chmod(0o664)
+    fileio.write_json(target, {"voice": "Mina"})
+    assert target.stat().st_mode & 0o777 == 0o664
+
+
+def test_bytes_and_text_are_written_as_given(tmp_path):
+    fileio.write_bytes(tmp_path / "clip.wav", b"RIFF\x00\xff")
+    assert (tmp_path / "clip.wav").read_bytes() == b"RIFF\x00\xff"
+    fileio.write_text(tmp_path / "line.txt", "Tomoe: s\u00ed\n")
+    assert (tmp_path / "line.txt").read_bytes() == "Tomoe: s\u00ed\n".encode()
+    fileio.write_json(tmp_path / "name.json", {"name": "S\u014dra"}, indent=None)
+    assert (tmp_path / "name.json").read_bytes() == '{"name": "S\u014dra"}'.encode()
+
+
+def test_writers_of_one_file_never_share_a_temporary_file(tmp_path):
+    target, texts = tmp_path / "state.json", [f"writer {n} " * 2000 for n in range(8)]
+    threads = [threading.Thread(target=fileio.write_text, args=(target, t)) for t in texts]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert target.read_text(encoding="utf-8") in texts      # one whole write, never a mix
+    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_a_failed_write_leaves_the_old_file_and_no_temporary_file(tmp_path):
+    target = tmp_path / "cast.json"
+    fileio.write_json(target, {"voice": "Ren"})
+    with pytest.raises(TypeError):
+        fileio.write_json(target, {"voice": object()})
+    with pytest.raises(TypeError):
+        fileio.write_bytes(target, 5)
+    assert fileio.read_json(target) == {"voice": "Ren"}
+    assert [p.name for p in tmp_path.iterdir()] == ["cast.json"]
 
 
 def test_inside_follows_the_roots(tmp_path):
