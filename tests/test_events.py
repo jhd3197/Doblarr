@@ -134,12 +134,14 @@ def test_log_records_stream_to_bus(sse_client):
 def test_api_keys_in_access_log_urls_are_masked():
     import logging
 
-    from doblarr.logging_setup import RedactApiKey
+    from marcarr.common.redact import RedactFilter
+
+    from doblarr.logging_setup import MASK
 
     record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0,
                                '%s - "%s %s HTTP/%s" %d', ("127.0.0.1:5", "GET",
                                "/api/events?api_key=s3cret&since=4", "1.1", 200), None)
-    RedactApiKey().filter(record)
+    RedactFilter(mask=MASK).filter(record)
     assert "s3cret" not in record.getMessage()
     assert "api_key=***&since=4" in record.getMessage()
 

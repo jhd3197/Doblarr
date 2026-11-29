@@ -229,6 +229,56 @@ def test_a_post_is_retried_like_any_other_verb(monkeypatch):
     assert [c["method"] for c in calls] == ["POST", "POST"]
 
 
+def test_post_retries_are_the_class_rule_and_one_call_can_refuse_them(monkeypatch):
+    from doblarr.clients.base import ArrClient
+
+    assert ArrClient.retry_post is True and "request" in vars(ArrClient)
+    calls = mock_session(monkeypatch, [FakeResp(502), FakeResp(200)])
+    client = VoiceboxClient("http://v")
+    try:
+        client.request("POST", "/profiles", retry=False)
+        raise AssertionError("expected VoiceboxError")
+    except VoiceboxError as exc:
+        assert exc.status == 502
+    assert len(calls) == 1
+    assert client.request("POST", "/generate", timeout=0) == {"ok": True}
+    assert len(calls) == 2 and calls[-1]["timeout"] == client.timeout   # 0: the client's own
+
+
+def _empty(status: int = 200, content: bytes = b"") -> FakeResp:
+    resp = FakeResp(status)
+    resp.content = content
+
+    def not_json():
+        raise ValueError("Expecting value")
+
+    resp.json = not_json
+    return resp
+
+
+def test_an_empty_or_unreadable_json_answer_is_the_services_error(monkeypatch):
+    calls = mock_session(monkeypatch, [_empty(), _empty(204), _empty(content=b"<html>")])
+    wanted = [(RadarrClient("http://r", "k").list_movies, RadarrError, 200,
+               "Radarr sent an empty reply on GET /api/v3/movie"),
+              (lambda: VoiceboxClient("http://v").llm_generate("hola"), VoiceboxError, 204,
+               "voicebox sent an empty reply on POST /llm/generate"),
+              (VoiceboxClient("http://v").health, VoiceboxError, 200,
+               "voicebox sent a non-JSON reply on GET /health")]
+    for call, error, status, message in wanted:
+        try:
+            call()
+            raise AssertionError(f"expected {error.__name__}")
+        except error as exc:
+            assert (str(exc), exc.status) == (message, status)
+    assert len(calls) == 3      # an answer that cannot be read is not asked for again
+
+
+def test_a_plex_write_answered_with_no_body_is_not_an_error(monkeypatch):
+    calls = mock_session(monkeypatch, [_empty()])
+    PlexClient("http://p", "tok").add_label("1", 2, "rk-7", "needs-dub")
+    assert [c["method"] for c in calls] == ["PUT"]
+
+
 def test_a_403_is_not_retried_and_keeps_its_status(monkeypatch):
     calls = mock_session(monkeypatch, [FakeResp(403)])
     try:

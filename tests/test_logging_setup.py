@@ -44,6 +44,12 @@ def test_setting_up_again_replaces_every_root_handler(config):
     second = logging.getLogger().handlers
     assert foreign not in first and len(second) == len(first)
     assert not set(first) & set(second)
+    # console and file only: the live log is Doblarr's bus handler, not Marcarr's stream
+    assert [type(h).__name__ for h in second] == ["StreamHandler", "RotatingFileHandler"]
+    logging_setup.attach_log_stream(object())
+    logging_setup.setup_logging(config)
+    assert [type(h).__name__ for h in logging.getLogger().handlers] == [
+        "StreamHandler", "RotatingFileHandler"]
 
 
 @pytest.mark.parametrize("env, verbose, level", [
@@ -52,7 +58,11 @@ def test_setting_up_again_replaces_every_root_handler(config):
     ({"LOG_LEVEL": "WARNING"}, True, logging.WARNING),
     ({"DOBLARR_LOG_LEVEL": "DEBUG", "LOG_LEVEL": "ERROR"}, False, logging.DEBUG),
     ({"DOBLARR_LOG_LEVEL": "WARN"}, False, logging.WARNING),
-    ({"DOBLARR_LOG_LEVEL": "loud"}, True, logging.INFO)])
+    ({"LOG_LEVEL": " fatal "}, False, logging.CRITICAL),
+    ({"DOBLARR_LOG_LEVEL": "loud"}, True, logging.INFO),         # unknown: INFO, not "unset"
+    ({"DOBLARR_LOG_LEVEL": "loud", "LOG_LEVEL": "ERROR"}, False, logging.INFO),
+    ({"DOBLARR_LOG_LEVEL": "basic_format"}, False, logging.INFO),    # a name, but no level
+    ({"DOBLARR_LOG_LEVEL": "", "LOG_LEVEL": "ERROR"}, False, logging.ERROR)])
 def test_the_level_comes_from_the_environment_first(config, monkeypatch, env, verbose, level):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -80,3 +90,16 @@ def test_a_key_in_a_url_is_three_stars_in_the_file_and_the_live_log(config, tmp_
     for seen in (text, live):
         assert "harbor-secret" not in seen and "mina-token-123" not in seen
         assert "/api/events?api_key=***&x=1" in seen and "/api/jobs?api_key=***" in seen
+        assert "plex said token=***" in seen        # one mark for everything masked
+
+
+def test_an_access_line_is_masked_like_any_other(config, tmp_path, monkeypatch):
+    monkeypatch.setenv("DOBLARR_LOG_LEVEL", "DEBUG")
+    logging_setup.setup_logging(config, uvicorn=True)
+    logging.getLogger("uvicorn.access").info(
+        '%s - "%s %s HTTP/%s" %d', "127.0.0.1:5", "GET", "/api/events?api_key=s3cret&since=4",
+        "1.1", 200)
+    _flush()
+    line = (tmp_path / "logs" / "harbor.log").read_text(encoding="utf-8").strip()
+    assert line[19:] == (' INFO    uvicorn.access | 127.0.0.1:5 - '
+                         '"GET /api/events?api_key=***&since=4 HTTP/1.1" 200')
