@@ -390,13 +390,14 @@ const at = (doc, dotted) => dotted.split(".").reduce((o, k) => o?.[k], doc);
 // draft secret, by the kit's rule. A typed secret goes as typed and a cleared
 // one as "". The mask goes as the mask (the browser never holds the stored
 // secret; the server fills it in), and only while the address is the saved
-// one: for a new address it goes as "", so the stored secret stays home
+// one (the kit ignores spaces around it, a trailing slash and the case of the
+// host): for a new address it goes as "", so the stored secret stays home
 // (`heldBack`). `relatedKey` is the draft secret, whose change makes an
 // earlier answer stale. Null when the field has no test.
 function connectionTest(key, draft, saved = draft) {
   if (!TESTS[key]) return null;
   const [service, secretKey, name] = TESTS[key];
-  const url = doc => String(at(doc, key) ?? "").trim();
+  const url = doc => String(at(doc, key) ?? "");
   const body = { url: url(draft) };
   if (!secretKey) return { service, body };
   const secret = at(draft, secretKey) ?? "";
