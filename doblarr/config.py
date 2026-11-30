@@ -273,9 +273,12 @@ class Config:
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> Config:
-        """Load config.yaml if present, else fall back to defaults."""
+        """Load config.yaml if present, else fall back to defaults.
+
+        Without a path: $DOBLARR_CONFIG (the standalone launchers set it to the
+        config folder next to them), else config.yaml in the current directory."""
         data = copy.deepcopy(DEFAULTS)
-        candidate = Path(path) if path else Path("config.yaml")
+        candidate = Path(path or os.environ.get("DOBLARR_CONFIG") or "config.yaml")
         if candidate.exists():
             data = _deep_merge(data, load_user_data(candidate))
         _apply_env_overrides(data)

@@ -76,7 +76,9 @@ Issues = "https://github.com/jhd3197/Doblarr/issues"
 include = ["doblarr", "doblarr.*"]
 
 [tool.setuptools.package-data]
-"doblarr" = ["data/*.json"]
+# ui/: the release pipeline copies the built UI to doblarr/ui before
+# `python -m build` (docs/RELEASING.md). Absent in a checkout; matches nothing.
+"doblarr" = ["data/*.json", "ui/**/*"]
 "doblarr.knowledge" = ["data/*.json"]
 
 [tool.setuptools.dynamic]

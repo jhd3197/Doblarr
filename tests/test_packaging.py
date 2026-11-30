@@ -84,3 +84,19 @@ def test_relative_links_in_the_docs_resolve():
             if not (doc.parent / target).exists():
                 broken.append(f"{doc.relative_to(ROOT)} -> {target}")
     assert broken == []
+
+
+def test_the_server_finds_the_ui_an_installed_package_carries(tmp_path):
+    from doblarr.server import _web_dir
+
+    package = tmp_path / "doblarr"
+    assert _web_dir(package) == tmp_path / "ui" / "dist"   # a checkout
+    (package / "ui").mkdir(parents=True)                    # the release pipeline's wheel
+    assert _web_dir(package) == package / "ui"
+    (package / "web").mkdir()                               # setup.py's wheel
+    assert _web_dir(package) == package / "web"
+
+
+def test_the_release_pipelines_ui_copy_is_package_data():
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "ui/**/*" in pyproject["tool"]["setuptools"]["package-data"]["doblarr"]
