@@ -56,7 +56,7 @@ export function Shell() {
           </div>
         )}
         <SearchContext.Provider value={search.trim().toLowerCase()}>
-          <Outlet />
+          <Outlet context={theme} />
         </SearchContext.Provider>
       </main>
       {newDub && <NewDubModal onClose={() => setNewDub(false)} />}

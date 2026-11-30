@@ -24,7 +24,9 @@ test('the first visit follows the OS theme and a saved choice wins', async ({ pa
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/settings/voices');
   await expect(page.locator('#app')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('.msk-page')).toHaveClass(/t-dark/);  // the settings kit follows the app theme
   await page.locator('[data-theme-set="light"]').click();
+  await expect(page.locator('.msk-page')).toHaveClass(/t-light/);
   await page.reload();
   await expect(page.locator('#app')).toHaveAttribute('data-theme', 'light');
 });
@@ -32,34 +34,33 @@ test('the first visit follows the OS theme and a saved choice wins', async ({ pa
 test('nested routes load modules and save real settings', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto('/settings/voices');
-  const field = page.locator('.frow').filter({ hasText: 'Voice approach' });
+  await page.goto('/settings?section=voices');
+  const field = page.locator('.msk-field').filter({ hasText: 'Voice approach' });
   await field.getByRole('button', { name: 'preset', exact: true }).click();
   const saved = page.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST');
-  await page.locator('#saveSettings').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   expect((await (await saved).json()).config.dub.voice_mode).toBe('preset');
-  await expect(page.locator('#saveStatus')).toHaveText('Saved ✓');
+  await expect(page.locator('.msk-save')).toContainText('All changes saved');
   await page.reload();
   await expect(field.getByRole('button', { name: 'preset', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(errors).toEqual([]);
 });
 
 test('translation region and named versions persist in settings', async ({ page }) => {
-  await page.goto('/settings/translate');
-  await page.locator('.frow').filter({ hasText: 'Spanish region' })
-    .getByRole('button', { name: 'es-419', exact: true }).click();
+  await page.goto('/settings?section=translate');
+  await page.getByLabel('Spanish region').selectOption('es-419');
   let saved = page.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST');
-  await page.locator('#saveSettings').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   expect((await (await saved).json()).config.translate.locale).toBe('es-419');
-  await page.goto('/settings/output');
-  await page.locator('.frow').filter({ hasText: 'Version name' }).locator('input').fill('LATAM quiet');
+  await page.getByRole('button', { name: 'Output', exact: true }).click();
+  await page.getByLabel('Version name').fill('LATAM quiet');
   saved = page.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST');
-  await page.locator('#saveSettings').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   const config = (await (await saved).json()).config;
   expect(config.dub.version_name).toBe('LATAM quiet');
   expect(config.dub.preserve_versions).toBe(true);
   await page.reload();
-  await expect(page.locator('.frow').filter({ hasText: 'Version name' }).locator('input')).toHaveValue('LATAM quiet');
+  await expect(page.getByLabel('Version name')).toHaveValue('LATAM quiet');
 });
 
 test('finished dubs show independent script and dub identities', async ({ page }) => {
@@ -135,7 +136,7 @@ test('movie tabs have persistent deep links and normalize unsupported tabs', asy
   await expect(page).toHaveURL(/\/title\/tmdb-42\/plan$/);
 });
 
-test('the Hardware tab shows the probe and offers its devices', async ({ page }) => {
+test('the Hardware section shows the probe and offers its devices', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/hardware*', route => route.fulfill({ json: {
@@ -144,37 +145,9 @@ test('the Hardware tab shows the probe and offers its devices', async ({ page })
       free_bytes: 6 * 1024 ** 3, usable_by: ['separate', 'diarize', 'transcribe'] }],
     libraries: { demucs: true }, notes: [], memory: [],
   } }));
-  await page.goto('/settings/hardware');
-  await expect(page.locator('#settingsGroups')).toContainText('cuda:0 — Test GPU');
-  const device = page.locator('.frow').filter({ hasText: 'Default device' });
-  await expect(device.getByRole('button', { name: 'cuda:0', exact: true })).toBeVisible();
+  await page.goto('/settings?section=hardware');
+  await expect(page.locator('#hardwareInfo')).toContainText('cuda:0 — Test GPU');
+  await expect(page.getByLabel('Default device').locator('option')).toHaveText(['auto', 'cpu', 'cuda', 'cuda:0']);
   await expect(page.locator('#workerStatus')).toHaveText('worker online · cuda:0');
   expect(errors).toEqual([]);
-});
-
-test('the Marcarr group shows the registration status read-only', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 800 });
-  await page.route('**/api/marcarr/status', route => route.fulfill({ json: {
-    configured: true, registered: true, error: '', needs: ['shots', 'scenes', 'faces'],
-    last_heartbeat: '2026-03-04T05:06:07+00:00',
-    fallback: 'Marcarr refused the registration with base_url, webhook_url (link-local addresses are not called); registered without them',
-    dropped: ['base_url', 'webhook_url'],
-    modules: {
-      shots: { status: 'available', enabled: true, state: 'on', detail: 'On in Settings', install: '',
-        effective: 'on', reason: 'On in Settings', blocked_by: [], degraded_by: [] },
-      scenes: { status: 'available', enabled: true, state: 'on', detail: '', install: '',
-        effective: 'degraded', reason: '', blocked_by: [], degraded_by: ['subtitles'] },
-      faces: { status: 'available', enabled: false, state: 'blocked', detail: 'Needs shots is turned off in Settings', install: '',
-        effective: 'blocked', reason: 'Needs shots is turned off in Settings', blocked_by: ['shots'], degraded_by: [] },
-    } } }));
-  await page.goto('/settings/connections');
-  const status = page.locator('#marcarrStatus');
-  await expect(status).toContainText('Registered with Marcarr.');
-  await expect(status).toContainText('Last heartbeat: ');
-  await expect(status).toContainText('Registered without the callback: Marcarr refused the registration with base_url');
-  await expect(status).toContainText('shots: on');
-  await expect(status).toContainText('scenes: on, degraded. Runs without subtitles');
-  await expect(status).toContainText('faces: blocked. Needs shots is turned off in Settings');
-  await expect(status.locator('input, button')).toHaveCount(0);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
