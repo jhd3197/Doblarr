@@ -5,16 +5,16 @@ Doblarr has two release pipelines side by side. Only the first one publishes.
 | Workflow | Runs on | Publishes |
 | --- | --- | --- |
 | [`release.yml`](../.github/workflows/release.yml), "Release" | every push to `dev` and `main` | yes |
-| [`release-standalone.yml`](../.github/workflows/release-standalone.yml), "Standalone release (dry run)" | manual run, or a pull request that touches the pipeline's files | never |
+| [`release-standalone.yml`](../.github/workflows/release-standalone.yml), "Standalone release (dry run)" | manual run, a pull request that touches the pipeline's files, every push to `dev` | never |
 
 ## What publishes today
 
-Nothing changed here. Merging a `dev` → `main` pull request starts `release.yml`,
+Merging a `dev` → `main` pull request starts `release.yml`,
 which creates the GitHub release `v<next patch>` and pushes
 `ghcr.io/jhd3197/doblarr` as `latest`, `<version>` and `sha-<commit>` for amd64
 and arm64. A push to `dev` pushes `dev` and `<next>.devN`. The version comes
 from the existing tags (`.github/scripts/release_version.py`), not from
-`doblarr/__init__.py`.
+`doblarr/__init__.py` (see [The version](#the-version)).
 
 One visible difference: GitHub's generated notes now follow
 [`.github/release.yml`](../.github/release.yml), so the notes of the existing
@@ -30,36 +30,90 @@ releases are grouped too. Label pull requests accordingly:
 ## The standalone pipeline (dry run only)
 
 `release-standalone.yml` is a thin caller of Marcarr's reusable Sonarr-style
-release workflow, pinned to Marcarr commit `3e11485`. How that pipeline works,
-what each platform needs, how assets are named and what every input means is in
-[Marcarr's RELEASING.md](https://github.com/jhd3197/marcarr/blob/3e1148581f0f06c53ace6d9cec7fc7e21d8f866a/docs/RELEASING.md).
+release workflow, pinned to the Marcarr tag `v0.3.3`
+(`jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.3`). How that
+pipeline works, what each platform needs, how assets are named and what every
+input means is in
+[Marcarr's RELEASING.md at that tag](https://github.com/jhd3197/marcarr/blob/v0.3.3/docs/RELEASING.md).
 
 Doblarr keeps no copy of the pipeline's scripts. Every job checks out Marcarr at
-that same commit next to the Doblarr checkout and runs the build, smoke-test and
-installer scripts from there. To pick up a pipeline fix, change the commit in
-`uses:`; `pipeline_ref` is left out so it always equals it.
+the tag's commit next to the Doblarr checkout and runs the build, smoke-test and
+installer scripts from there. `pipeline_ref` is left out so it always equals the
+pin. To pick up a pipeline fix, change the tag in `uses:` by hand, in a pull
+request, and merge it when the dry run is green. Dependabot is told to leave
+that line alone (`.github/dependabot.yml`): an automatic bump would bring in a
+pipeline nobody ran.
 
-It builds and smoke-tests `Doblarr.<branch>.<version>.<platform>` for win-x64
-(zip and installer), linux-x64, linux-arm64, linux-musl-x64, linux-musl-arm64,
-osx-arm64 and osx-x64 (tar and `.app`), and uploads them with `SHA256SUMS` as
-workflow artifacts. `dry_run` is hardcoded to `true` in the caller, so it creates
-no tag, no GitHub release, no GHCR image and no PyPI upload. Doblarr does not
-publish to PyPI at all.
+`dry_run` is a literal `true` in the caller, for every event. So the workflow
+creates no tag, no GitHub release, no release asset, no GHCR image and no PyPI
+upload. Doblarr does not publish to PyPI at all.
 
-To run it:
+What each event runs:
+
+| Event | Runs | Output |
+| --- | --- | --- |
+| pull request touching a file under `paths:` | full standalone matrix | workflow artifacts |
+| manual run | full standalone matrix | workflow artifacts |
+| manual run with **simulate_dev_push** | dev-image path, on the branch you chose | image built, not pushed |
+| push to `dev` | dev-image path | image built, not pushed |
+
+The full matrix builds and smoke-tests `Doblarr.<branch>.<version>.<platform>`
+for win-x64 (zip and installer), linux-x64, linux-arm64, linux-musl-x64,
+linux-musl-arm64, osx-arm64 and osx-x64 (tar and `.app`), and uploads them with
+`SHA256SUMS` as workflow artifacts.
+
+The dev-image path builds the wheel and the amd64 + arm64 container image and
+skips the standalone matrix. It prints the tags the image would get (`dev`,
+`<next>.devN`, `sha-<commit>`) and stops there.
+
+To run the full matrix:
 
 - Open a pull request that changes one of the files listed under `paths:` in
-  the workflow. Unrelated pull requests do not run the matrix.
+  the workflow. Unrelated pull requests do not run it (about 20 minutes on
+  eight runners).
 - Once the workflow file is on `main`: Actions → **Standalone release (dry run)**
   → Run workflow, on any branch. GitHub only offers a manual run for workflows
   that exist on the default branch, which is why the pull request trigger exists.
 
-### Why the two coexist
+### Why the two coexist, and why nothing is published twice
 
-The new pipeline is not hooked to pushes or tags. If it were, a release would
-either publish twice or need the old workflow switched off in the same change,
-before the standalone matrix had ever been green for Doblarr. So the old
-pipeline keeps publishing, and the new one only proves the builds.
+`release.yml` pushes `dev`, `<next>.devN` and `sha-<commit>` to GHCR on every
+push to `dev`. The standalone workflow now also runs on every push to `dev`, so
+the dev-image path is exercised on real pushes before it has to carry them. It
+cannot push anything:
+
+- `dry_run: true` is hardcoded, not an expression. In the reusable workflow a
+  dry run never sets `publish` or `publish_dev`; the image build runs with
+  `push: false` and the registry login step is skipped.
+- `publish_dev_images` is true only on a push to `dev` or a manual run with
+  **simulate_dev_push**. It selects the dev-image path; with `dry_run` true it
+  does not publish. On pull requests and plain manual runs it is false, so those
+  stay the full matrix, also when a manual run is started from `dev`.
+- There is no tag trigger and no `main` trigger, so no release can start here.
+
+So `release.yml` is still the only workflow that writes to GHCR or creates a
+release, and the two cannot fight over `dev`.
+
+### The version
+
+`__version__` in `doblarr/__init__.py` is `0.1.19.dev0`.
+
+- The latest release on `main` is `v0.1.18`. Marcarr's convention, which this
+  pipeline assumes: after a release, `dev` carries the next version with a
+  `.dev0` suffix, and the final `X.Y.Z` is written only in the change that cuts
+  that release. This is not that change, so it is `0.1.19.dev0`, not `0.1.19`.
+- The new pipeline reads the version from this file. `<next>` in `<next>.devN`
+  is the version without its `.devN`; a final `X.Y.Z` gets its patch bumped
+  instead. A plain `0.1.19` on `dev` would therefore give `0.1.20.devN` and skip
+  a version. Dry-run assets are named `Doblarr.<branch>.0.1.19.dev0.*`.
+- `release.yml` is not affected. It takes the version from the git tags and
+  falls back to this file only when there is no stable tag at all. It writes the
+  version it picked into the file in the runner's workspace and never commits
+  it. Its next release from `main` is still `v0.1.19`.
+- `pyproject.toml` reads the package version from `doblarr.__version__`, so a
+  wheel built from `dev` is `0.1.19.dev0`.
+- Knowledge packs compare their `app_versions` (`>=0.1`) against the numeric
+  part only, so a `.dev0` build still loads the starter pack.
 
 ### What Doblarr carries for it
 
@@ -67,19 +121,24 @@ pipeline keeps publishing, and the new one only proves the builds.
   checks the wheel for `doblarr/ui/index.html`. `pyproject.toml` ships that folder
   as package data, `setup.py` skips its own `doblarr/web` copy when it is present,
   and the server serves `doblarr/web`, then `doblarr/ui`, then a checkout's `ui/dist`.
-- `ui/package.json` and `ui/package-lock.json`: a shim, not the UI's package.
-  Marcarr's UI build step runs `npm ci && npm run build` inside the UI folder, and
-  treats a folder with an `index.html` but no `package.json` as a finished static
-  site, which would ship the unbuilt React source. Doblarr's `package.json` is at
-  the repo root and its script is `build:ui`, so the shim's `build` runs
-  `npm ci` and `npm run build:ui` one level up. Vite still writes `ui/dist`.
-  `npm run build:ui` and the Dockerfile do not use the shim. Remove both files
-  when Marcarr's build step can be told where `package.json` and the script are.
-- `DOBLARR_CONFIG`: the packaged launchers set it to `config/config.yaml` next to
-  them, and the smoke tests expect the app to write its config there. Doblarr uses
-  it when no `-c` is given; without it, `config.yaml` in the current directory as
-  before. `DOBLARR_DATA_DIR`, which the launchers also set, is not read: the job
-  store and the work folder still follow the config and the current directory.
+- No UI shim. `ui/package.json` and `ui/package-lock.json` existed only because
+  the pipeline used to run `npm ci && npm run build` inside the UI folder. The
+  caller now sets `ui_package_dir: "."` and
+  `ui_build_command: npm ci --no-audit --no-fund && npm run build:ui`, so the UI
+  is built from the real `package.json` at the repo root, the same way the
+  Dockerfile does it. Vite writes `ui/dist`.
+- `DOBLARR_CONFIG`: when no `-c` is given, Doblarr reads and writes its config at
+  `$DOBLARR_CONFIG`, else `config.yaml` in the current directory. This stays. It
+  is what makes the packaged launchers work: they set it to `config/config.yaml`
+  next to themselves. The smoke tests check exactly that (`expected_config`,
+  default `true`): they fail unless the app creates the file at `$DOBLARR_CONFIG`.
+  It first went in because the Windows smoke test used to start the server
+  without a working directory; since v0.3.3 the smoke tests run from the
+  extracted app folder, but the launcher behavior is wanted either way.
+- `DOBLARR_DATA_DIR`, which the launchers and smoke tests also set
+  (`data_dir_env` default), is not read by Doblarr: the job store and the work
+  folder still follow the config and the current directory. The smoke tests do
+  not require it.
 - `.github/release.yml` and the label reminder in the pull request template.
 
 The musl legs compile scikit-learn, which has no musllinux wheels. The pipeline
@@ -89,17 +148,19 @@ build, try `"1"` first.
 
 ## Cutover (not done yet)
 
-Planned once Marcarr 0.3.3 is tagged, as one coordinated change:
+One coordinated change, later. Until then leave `dry_run: true` alone.
 
-1. Pin `uses:` to the Marcarr tag instead of the commit.
-2. Set `__version__` in `doblarr/__init__.py` to the real next version. It still
-   says `0.1.0` while the releases are at `v0.1.16`; the new pipeline reads the
-   version from that file and requires the tag to match it. Until then dry-run
-   assets are named `Doblarr.<branch>.0.1.0.*`.
-3. Give the new workflow a `v*.*.*` tag trigger and a real `dry_run` value, and
-   in the same change stop `release.yml` from creating releases and pushing
-   `latest`, so exactly one pipeline publishes.
-4. Check the image tags. `publish_dev_images` is already set, so once the workflow
-   also runs on pushes to `dev` it keeps producing `dev` and `<next>.devN`, but `<next>` then comes from
-   `doblarr/__init__.py` rather than from the tags, and the release tags become
-   `X.Y.Z`, `X.Y`, `latest` and the commit.
+1. In the standalone workflow: add the `v*.*.*` tag trigger, make `dry_run` and
+   `asset_branch` real values (Marcarr's example uses
+   `dry_run: ${{ github.event_name != 'push' }}`), and drop "(dry run)" from the name.
+2. In the same change, stop `release.yml` from creating releases and pushing
+   images, so exactly one pipeline publishes. From then on the new workflow's
+   push-to-`dev` path, with `dry_run` false, is what pushes `dev` and
+   `<next>.devN`.
+3. Releases then follow Marcarr's steps: set `__version__` to the final `X.Y.Z`
+   on `dev`, promote to `main`, tag the merge commit `vX.Y.Z` (the tag must match
+   the file), and afterwards set `dev` to the next `.dev0`. The version no longer
+   comes from the tags.
+4. Expect the image tags to change shape: a release gets `latest`, `X.Y.Z`,
+   `X.Y` and `sha-<commit>`; `N` in `<next>.devN` becomes the new workflow's run
+   number, which starts lower than `release.yml`'s.
