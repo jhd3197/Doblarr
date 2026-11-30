@@ -17,10 +17,7 @@ on:
     paths:
       - '.github/workflows/release-standalone.yml'
       - '.github/release.yml'
-      - 'scripts/standalone/**'
-      - 'scripts/windows/**'
-      - 'scripts/build-ui.sh'
-      - 'packages/settings-kit/**'
+      - 'ui/package.json'
       - 'ui/package-lock.json'
       - 'docs/RELEASING.md'
 
@@ -32,9 +29,9 @@ permissions:
 
 jobs:
   release:
-    # Pinned to a Marcarr dev commit until Marcarr 0.3.3 is tagged. Change this
-    # SHA and pipeline_ref together.
-    uses: jhd3197/marcarr/.github/workflows/release-reusable.yml@94527d5cb1b29d4d91a567bcd355a5e8f4a516c2
+    # Pinned to a Marcarr dev commit until Marcarr 0.3.3 is tagged. The pipeline
+    # scripts come from this same commit; pipeline_ref is omitted so it cannot drift.
+    uses: jhd3197/marcarr/.github/workflows/release-reusable.yml@3e1148581f0f06c53ace6d9cec7fc7e21d8f866a
     permissions:
       contents: write
       packages: write
@@ -46,12 +43,19 @@ jobs:
       extras: ""                # Doblarr has no `all` extra; the plain wheel is installed
       image_name: doblarr
       image_title: Doblarr
-      image_description: AI dubbing for your media library
+      image_description: "AI dubbing for your media library"
       publish_pypi: false       # Doblarr does not publish to PyPI
       publish_ghcr: true        # has no effect while dry_run is true
+      publish_dev_images: true  # today's dev / <next>.devN tags; no effect while dry_run is true
+      dev_branch: dev
       dry_run: true             # hardcoded: this workflow must not publish (docs/RELEASING.md)
       # head_ref on a pull request: ref_name there is "123/merge".
       asset_branch: ${{ github.head_ref || github.ref_name }}
       health_path: /api/health
+      # ui/package.json is a shim: its build script runs the root `npm run build:ui`.
       ui_path: ui
-      pipeline_ref: 94527d5cb1b29d4d91a567bcd355a5e8f4a516c2
+      ui_dir: doblarr/ui        # the default, spelled out: the server and package-data expect it
+      platforms: all
+      build_jobs: "4"           # the musl legs compile scikit-learn (no musllinux wheels)
+      default_port: "6363"
+      smoke_imports: doblarr.server

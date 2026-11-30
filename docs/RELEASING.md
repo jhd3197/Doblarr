@@ -29,10 +29,15 @@ releases are grouped too. Label pull requests accordingly:
 
 ## The standalone pipeline (dry run only)
 
-`release-standalone.yml` calls Marcarr's reusable Sonarr-style release workflow,
-pinned to Marcarr commit `94527d5`. How that pipeline works, what each platform
-needs and how assets are named is in
-[Marcarr's RELEASING.md](https://github.com/jhd3197/marcarr/blob/94527d5cb1b29d4d91a567bcd355a5e8f4a516c2/docs/RELEASING.md).
+`release-standalone.yml` is a thin caller of Marcarr's reusable Sonarr-style
+release workflow, pinned to Marcarr commit `3e11485`. How that pipeline works,
+what each platform needs, how assets are named and what every input means is in
+[Marcarr's RELEASING.md](https://github.com/jhd3197/marcarr/blob/3e1148581f0f06c53ace6d9cec7fc7e21d8f866a/docs/RELEASING.md).
+
+Doblarr keeps no copy of the pipeline's scripts. Every job checks out Marcarr at
+that same commit next to the Doblarr checkout and runs the build, smoke-test and
+installer scripts from there. To pick up a pipeline fix, change the commit in
+`uses:`; `pipeline_ref` is left out so it always equals it.
 
 It builds and smoke-tests `Doblarr.<branch>.<version>.<platform>` for win-x64
 (zip and installer), linux-x64, linux-arm64, linux-musl-x64, linux-musl-arm64,
@@ -58,22 +63,35 @@ pipeline keeps publishing, and the new one only proves the builds.
 
 ### What Doblarr carries for it
 
-- `scripts/standalone/` and `scripts/windows/`: copied from Marcarr and adapted.
-  The smoke tests start `doblarr serve` in an empty folder with no config and
-  poll `/api/health`; no extras are installed; the Windows launcher is
-  `Doblarr.bat`.
-- `scripts/build-ui.sh`: runs `npm ci` and `npm run build:ui` at the repo root.
-- `doblarr/ui`: the workflow copies `ui/dist` there before building the wheel.
-  The server serves `doblarr/web`, then `doblarr/ui`, then a checkout's `ui/dist`.
-- `ui/package-lock.json` (a symlink) and `packages/settings-kit/`
-  ([why](../packages/settings-kit/README.md)): they only satisfy npm cache paths
-  hardcoded in the pinned workflow. Remove them when Marcarr fixes that.
+- `doblarr/ui`: the workflow copies `ui/dist` there before building the wheel and
+  checks the wheel for `doblarr/ui/index.html`. `pyproject.toml` ships that folder
+  as package data, `setup.py` skips its own `doblarr/web` copy when it is present,
+  and the server serves `doblarr/web`, then `doblarr/ui`, then a checkout's `ui/dist`.
+- `ui/package.json` and `ui/package-lock.json`: a shim, not the UI's package.
+  Marcarr's UI build step runs `npm ci && npm run build` inside the UI folder, and
+  treats a folder with an `index.html` but no `package.json` as a finished static
+  site, which would ship the unbuilt React source. Doblarr's `package.json` is at
+  the repo root and its script is `build:ui`, so the shim's `build` runs
+  `npm ci` and `npm run build:ui` one level up. Vite still writes `ui/dist`.
+  `npm run build:ui` and the Dockerfile do not use the shim. Remove both files
+  when Marcarr's build step can be told where `package.json` and the script are.
+- `DOBLARR_CONFIG`: the packaged launchers set it to `config/config.yaml` next to
+  them, and the smoke tests expect the app to write its config there. Doblarr uses
+  it when no `-c` is given; without it, `config.yaml` in the current directory as
+  before. `DOBLARR_DATA_DIR`, which the launchers also set, is not read: the job
+  store and the work folder still follow the config and the current directory.
+- `.github/release.yml` and the label reminder in the pull request template.
+
+The musl legs compile scikit-learn, which has no musllinux wheels. The pipeline
+handles that itself (upstream ninja instead of Alpine's); `build_jobs: "4"` only
+sets how many compile jobs it runs. If a musl leg fails in the scikit-learn
+build, try `"1"` first.
 
 ## Cutover (not done yet)
 
 Planned once Marcarr 0.3.3 is tagged, as one coordinated change:
 
-1. Pin `uses:` and `pipeline_ref` to the Marcarr tag instead of the commit.
+1. Pin `uses:` to the Marcarr tag instead of the commit.
 2. Set `__version__` in `doblarr/__init__.py` to the real next version. It still
    says `0.1.0` while the releases are at `v0.1.16`; the new pipeline reads the
    version from that file and requires the tag to match it. Until then dry-run
@@ -81,5 +99,7 @@ Planned once Marcarr 0.3.3 is tagged, as one coordinated change:
 3. Give the new workflow a `v*.*.*` tag trigger and a real `dry_run` value, and
    in the same change stop `release.yml` from creating releases and pushing
    `latest`, so exactly one pipeline publishes.
-4. Decide what happens to the `dev` and `<next>.devN` images: the new pipeline
-   has no equivalent.
+4. Check the image tags. `publish_dev_images` is already set, so once the workflow
+   also runs on pushes to `dev` it keeps producing `dev` and `<next>.devN`, but `<next>` then comes from
+   `doblarr/__init__.py` rather than from the tags, and the release tags become
+   `X.Y.Z`, `X.Y`, `latest` and the commit.
