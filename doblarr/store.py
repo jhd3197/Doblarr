@@ -200,6 +200,12 @@ def _v9_studio(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _v10_knowledge_register(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+        ALTER TABLE knowledge_entries ADD COLUMN register TEXT;
+    """)
+
+
 # Ordered migrations; MIGRATIONS[i] brings a db from version i to i+1.
 MIGRATIONS = [
     _v1_initial,
@@ -211,6 +217,7 @@ MIGRATIONS = [
     _v7_memory,
     _v8_title_drafts,
     _v9_studio,
+    _v10_knowledge_register,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -220,7 +227,9 @@ class Database:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        # A CLI run or research command can hold the write lock for a while;
+        # wait for it rather than failing the worker with "database is locked".
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._conn.create_function("casefold", 1, lambda s: s.casefold(), deterministic=True)
         self._lock = threading.RLock()
@@ -236,10 +245,12 @@ class Database:
                 self._conn.commit()
                 log.info("applied db migration %d -> %s", i, self.path.name)
 
-    def execute(self, sql: str, params: tuple = ()) -> None:
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        """Run one statement and commit; returns the number of rows it changed."""
         with self._lock:
-            self._conn.execute(sql, params)
+            changed = self._conn.execute(sql, params).rowcount
             self._conn.commit()
+            return changed
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:

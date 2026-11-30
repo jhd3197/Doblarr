@@ -1,27 +1,36 @@
 """Shared HTTP base for the *arr-style service clients.
 
-Wraps a `requests.Session` with a base URL, default timeout, and tenacity-based
-retry: exponential backoff on transient failures (connection errors, timeouts,
-429 — honoring `Retry-After` — and 5xx), with errors mapped uniformly into the
-`doblarr.errors` hierarchy. Per-request `timeout=` overrides are supported for
-long-running calls (e.g. voicebox generation).
+Marcarr's `BaseClient` (a `requests.Session`, a base URL, a default and a
+per-call timeout, retries with backoff) with Doblarr's rules on top:
+
+- every verb is retried on a transient failure (unreachable, timeout, 429,
+  honouring `Retry-After` up to `max_wait`, and 5xx), POST included
+  (`retry_post`); a call that must not be sent twice says `retry=False`
+  (`_once`);
+- `_get` and `_post` read JSON, and an empty body there is the service's error,
+  not `{}` (`strict_json`, per call: Plex answers a PUT with no body, and
+  Marcarr's own Plex methods rely on that being `{}`);
+- every error is the service's own `ArrClientError` subclass (`error_cls`),
+  with the upstream status, naming the address and cause when the service
+  could not be reached and the method, path and start of the body otherwise;
+- each retry is logged here as a warning.
 """
 
 from __future__ import annotations
 
 import logging
-from contextlib import suppress
 from typing import Any
 
 import requests
-from tenacity import Retrying, before_sleep_log, retry_if_exception, stop_after_attempt
+from marcarr.common.clients import BaseClient
+from marcarr.common.errors import ClientError
 
 from ..errors import ArrClientError
 
 log = logging.getLogger("doblarr.clients.base")
 
 
-class ArrClient:
+class ArrClient(BaseClient):
     """Session-backed HTTP client with retries and uniform errors."""
 
     service = "service"              # display name used in error messages
@@ -29,76 +38,58 @@ class ArrClient:
     error_cls: type[ArrClientError] = ArrClientError
     max_retries = 2                  # retries after the first attempt
     backoff = 0.5                    # seconds; doubles each retry
-
-    def __init__(self, base_url: str, timeout: int = 30,
-                 headers: dict | None = None):
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        self.session = requests.Session()
-        if headers:
-            self.session.headers.update(headers)
+    max_wait = 60.0                  # seconds; caps a server's Retry-After
+    retry_post = True                # a call that creates something says retry=False
+    log_retries = False              # logged by on_retry below, on Doblarr's logger
 
     # -- internals --------------------------------------------------------
-    def _error(self, message: str, status: int | None = None) -> ArrClientError:
+    def _fail(self, message: str, status: int | None = None) -> ArrClientError:
         return self.error_cls(message, status=status)
 
-    @staticmethod
-    def _is_transient(exc: BaseException) -> bool:
-        return isinstance(exc, ArrClientError) and (
-            exc.status is None or exc.status == 429 or exc.status >= 500)
+    def on_retry(self, exc: ClientError, attempt: int, delay: float) -> None:
+        log.warning("Retrying %s in %s seconds (retry %d of %d) as it raised %s: %s",
+                    self.service, delay, attempt, self.max_retries, type(exc).__name__, exc)
 
-    def _wait(self, retry_state) -> float:
-        """Exponential backoff, raised to `Retry-After` when the server asks."""
-        exc = retry_state.outcome.exception()
-        delay = self.backoff * (2 ** (retry_state.attempt_number - 1))
-        retry_after = getattr(exc, "retry_after", None)
-        if retry_after:
-            with suppress(TypeError, ValueError):
-                delay = max(delay, float(retry_after))
-        return delay
+    def map_error(self, exc: ClientError, resp: requests.Response | None, method: str,
+                  path: str) -> ClientError:
+        if resp is None:
+            err = self._fail(f"{self.service} unreachable at {self.base_url}: "
+                             f"{exc.__cause__ or exc}")
+        elif resp.status_code == 401:
+            err = self._fail(f"{self.service} rejected the {self.auth_label} (401)", 401)
+        elif resp.status_code >= 400:
+            err = self._fail(f"{self.service} {resp.status_code} on {method} {path}: "
+                             f"{resp.text[:200]}", resp.status_code)
+        else:   # an answer that could not be read
+            err = self._fail(f"{exc} on {method} {path}", resp.status_code)
+        err.retry_after = exc.retry_after
+        return err
 
-    def _attempt(self, method: str, path: str, *,
-                 timeout: int | None = None, **kwargs) -> requests.Response:
-        url = f"{self.base_url}{path}"
-        try:
-            resp = self.session.request(method, url,
-                                        timeout=timeout or self.timeout, **kwargs)
-        except requests.RequestException as exc:
-            raise self._error(
-                f"{self.service} unreachable at {self.base_url}: {exc}") from exc
-        if resp.status_code == 401:
-            raise self._error(
-                f"{self.service} rejected the {self.auth_label} (401)", status=401)
-        if not resp.ok:
-            err = self._error(
-                f"{self.service} {resp.status_code} on {method} {path}: "
-                f"{resp.text[:200]}", status=resp.status_code)
-            err.retry_after = resp.headers.get("Retry-After")
-            raise err
-        return resp
+    def request(self, method: str, path: str, *, timeout: float | None = None,
+                retry: bool | None = None, **kwargs: Any) -> Any:
+        """Marcarr's request(); a timeout of 0 means the client's own."""
+        return super().request(method, path, timeout=timeout or None, retry=retry, **kwargs)
 
-    def _request(self, method: str, path: str, *,
-                 timeout: int | None = None, **kwargs) -> requests.Response:
-        retryer = Retrying(
-            stop=stop_after_attempt(self.max_retries + 1),
-            wait=self._wait,
-            retry=retry_if_exception(self._is_transient),
-            before_sleep=before_sleep_log(log, logging.DEBUG),
-            reraise=True,
-        )
-        return retryer(self._attempt, method, path, timeout=timeout, **kwargs)
+    def _send_raw(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """The response itself (binary bodies, empty bodies), with retries."""
+        return self.request(method, path, expect="response", **kwargs)
+
+    def _once(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """One try and no more: for calls that create something (a profile, a
+        generation), where a second send would create a second one."""
+        return self.request(method, path, expect="response", retry=False, **kwargs)
 
     # -- verb helpers -----------------------------------------------------
     def _get(self, path: str, params: dict | None = None,
-             timeout: int | None = None) -> Any:
-        return self._request("GET", path, params=params, timeout=timeout).json()
+             timeout: float | None = None) -> Any:
+        return self.request("GET", path, params=params, timeout=timeout, strict_json=True)
 
-    def _post(self, path: str, timeout: int | None = None, **kwargs) -> Any:
-        return self._request("POST", path, timeout=timeout, **kwargs).json()
+    def _post(self, path: str, timeout: float | None = None, **kwargs: Any) -> Any:
+        return self.request("POST", path, timeout=timeout, strict_json=True, **kwargs)
 
     def _put(self, path: str, params: dict | None = None,
-             timeout: int | None = None, **kwargs) -> None:
-        self._request("PUT", path, params=params, timeout=timeout, **kwargs)
+             timeout: float | None = None, **kwargs: Any) -> None:
+        self._send_raw("PUT", path, params=params, timeout=timeout, **kwargs)
 
-    def _delete(self, path: str, timeout: int | None = None, **kwargs) -> None:
-        self._request("DELETE", path, timeout=timeout, **kwargs)
+    def _delete(self, path: str, timeout: float | None = None, **kwargs: Any) -> None:
+        self._send_raw("DELETE", path, timeout=timeout, **kwargs)

@@ -17,7 +17,7 @@ from . import records
 
 log = logging.getLogger("doblarr.studio.runner")
 
-KINDS = ("studio_experiment", "studio_audition", "studio_transcribe")
+KINDS = ("studio_experiment", "studio_audition", "studio_transcribe", "studio_research")
 
 
 def run(job, config, *, db, services, cancel, on_progress=None) -> str:
@@ -35,7 +35,43 @@ def run(job, config, *, db, services, cancel, on_progress=None) -> str:
         return _audition(db, root, config, services, task, cancel, progress)
     if job.kind == "studio_transcribe":
         return _transcribe(db, root, config, services, task, cancel, progress)
+    if job.kind == "studio_research":
+        return _research(db, config, task, cancel, progress)
     raise DoblarrError(f"unknown studio job kind {job.kind}")
+
+
+def _research(db, config, task, cancel, progress) -> str:
+    """One title-research question (doblarr.research.agent); costs provider calls."""
+    from ..research import agent
+
+    if cancel.is_set():
+        raise JobCancelled("cancelled before the research started")
+    steps = {"plan": 1, "search": 2, "fetch": 3, "synthesize": 4}
+
+    def on_event(event) -> None:
+        kind = str(getattr(event, "event_type", "") or "")
+        stage = next((k for k in steps if kind.startswith(k)), None)
+        if stage:
+            progress(steps[stage], 5, getattr(event, "message", "") or stage)
+
+    if task.get("action") == "scripts":
+        from ..research import probe
+
+        progress(1, 2, "looking for reference scripts")
+        found = probe.probe_all(db, config, task["series_id"], list(task.get("sources") or []),
+                                wiki=task.get("wiki") or "", lang=task.get("lang") or "",
+                                languages=task.get("languages") or "en",
+                                season=task.get("season"), episode=task.get("episode"))
+        skipped = "; ".join(f"{k}: {v}" for k, v in found["skipped"].items())
+        return f"kept {found['saved']} script(s)" + (f" · skipped {skipped}" if skipped else "")
+    if task.get("depth"):
+        config = config.with_overrides({"research.depth": task["depth"]})
+    run = agent.research_title(db, task["series_id"], task["question"], config=config,
+                               target_locale=task.get("target_locale") or "",
+                               on_event=on_event)
+    cited = sum(1 for s in run["sources"] if s["cited"])
+    return (f"answered from {cited} cited source(s); {len(run['terms'])} term(s) and "
+            f"{len(run['leads'])} cast lead(s) for review")
 
 
 def translator_for(experiment: dict, services):
@@ -152,14 +188,16 @@ def _recognize(clip: Path, language: str, config, services, engine: str) -> list
         if importlib.util.find_spec("faster_whisper") is None:
             engine = "voicebox"
         else:
+            from .. import whisper
+
             device = resolve_device("transcribe", dict(config.get("compute", {})))
-            kind = device.kind if device.kind in ("cuda", "cpu") else "cpu"
-            model = _whisper(config["transcribe"].get("whisper_model", "large-v3"), kind,
-                             device.device_index or 0)
-            segments, _info = model.transcribe(str(clip), language=language,
-                                               vad_filter=True)
-            return [{"start": s.start, "end": s.end, "text": s.text.strip()}
-                    for s in segments if s.text.strip() and s.end > s.start]
+            # Kept loaded between clips; the pool bounds how many models stay resident.
+            with whisper.loaded(config["transcribe"].get("whisper_model", "large-v3"), device,
+                                keep=True) as model:
+                segments, _info = model.transcribe(str(clip), language=language,
+                                                   vad_filter=True)
+                return [{"start": s.start, "end": s.end, "text": s.text.strip()}
+                        for s in segments if s.text.strip() and s.end > s.start]
     heard = services.speech.transcribe(clip, language=language) or {}
     text = str(heard.get("text") or "").strip()
     if not text:
@@ -169,15 +207,3 @@ def _recognize(clip: Path, language: str, config, services, engine: str) -> list
     return [{"start": 0.0, "end": duration(clip), "text": text}]
 
 
-_MODELS: dict = {}
-
-
-def _whisper(name: str, kind: str, index: int):
-    from faster_whisper import WhisperModel
-
-    key = (name, kind, index)
-    if key not in _MODELS:
-        _MODELS.clear()   # one model resident at a time
-        _MODELS[key] = WhisperModel(name, device=kind, device_index=index,
-                                    compute_type="float16" if kind == "cuda" else "int8")
-    return _MODELS[key]

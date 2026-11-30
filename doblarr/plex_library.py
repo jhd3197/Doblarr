@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .discovery import LibraryItem, _audio_iso2
+from .fileio import write_json
 
 log = logging.getLogger("doblarr.plex_library")
 
@@ -36,12 +37,14 @@ WORKERS = 8
 CACHE_FILE = "plex-audio.json"
 
 
-def _norm(path: str | None) -> str:
+def library_path_key(path: str | None) -> str:
+    """A library path as a comparable string. Case is always folded: Plex and
+    the *arr apps may report the same file from machines that disagree on case."""
     return str(path or "").replace("\\", "/").rstrip("/").casefold()
 
 
 def _inside(path: str, roots: set[str]) -> bool:
-    p = _norm(path)
+    p = library_path_key(path)
     return any(p == r or p.startswith(r + "/") for r in roots)
 
 
@@ -67,7 +70,11 @@ def poster_url(thumb: str | None) -> str | None:
 
 
 class AudioCache:
-    """Audio languages per Plex item, valid while the item's updatedAt holds."""
+    """Audio languages per Plex item, valid while the item's updatedAt holds.
+
+    Rows also keep each audio track's tag and title (`tracks`) for the audio
+    languages page; rows written before that have none and are read again.
+    """
 
     def __init__(self, path: Path | None):
         self.path = path
@@ -82,16 +89,45 @@ class AudioCache:
         row = self.data.get(str(key))
         return row["langs"] if row and row.get("updated") == updated else None
 
-    def put(self, key: str, updated, langs: list[str]) -> None:
-        self.data[str(key)] = {"updated": updated, "langs": langs}
+    def tracks(self, key: str, updated) -> list[dict] | None:
+        row = self.data.get(str(key))
+        return row.get("tracks") if row and row.get("updated") == updated else None
+
+    def put(self, key: str, updated, langs: list[str], tracks: list[dict] | None = None) -> None:
+        self.data[str(key)] = {"updated": updated, "langs": langs, "tracks": tracks}
+
+    def forget(self, key: str) -> None:
+        self.data.pop(str(key), None)
 
     def save(self) -> None:
         if not self.path:
             return
-        tmp = self.path.with_suffix(".partial")
-        tmp.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(self.data), encoding="utf-8")
-        tmp.replace(self.path)
+        write_json(self.path, self.data, indent=None)
+
+
+def read_audio(client, cache: AudioCache, leaves: list[dict]) -> None:
+    """Ask Plex for the audio streams of `leaves` and store them in `cache`.
+
+    Files are read in parallel; one Plex cannot read never ends the scan, it is
+    simply asked again next time.
+    """
+    if not leaves:
+        return
+    log.info("plex: reading audio streams of %d new or changed file(s)", len(leaves))
+
+    def probe(leaf):
+        try:
+            meta = client.metadata(leaf["ratingKey"])
+            return leaf, client.audio_languages(meta), audio_tracks(meta)
+        except Exception as exc:  # noqa: BLE001 - one unreadable file must not end the scan
+            log.warning("plex: %s: %s", leaf.get("title"), exc)
+            return leaf, None, None
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for leaf, langs, tracks in pool.map(probe, leaves):
+            if langs is not None:
+                cache.put(leaf["ratingKey"], leaf.get("updatedAt"), langs, tracks)
+    cache.save()
 
 
 def scan_plex(client, targets: list[str], *, known_tvdb: set[int], known_tmdb: set[int],
@@ -99,7 +135,7 @@ def scan_plex(client, targets: list[str], *, known_tvdb: set[int], known_tmdb: s
               treat_undefined_as: str = "original") -> list[LibraryItem]:
     """Plex movies and shows the *arr sources do not already list."""
     target_set = {t.strip().lower() for t in targets}
-    roots = {_norm(p) for p in known_paths if p}
+    roots = {library_path_key(p) for p in known_paths if p}
     titles: list[tuple[dict, dict, dict, list[dict]]] = []   # (item, ids, section, leaves)
     for section in client.sections():
         if section["type"] not in ("movie", "show"):
@@ -118,21 +154,7 @@ def scan_plex(client, targets: list[str], *, known_tvdb: set[int], known_tmdb: s
 
     missing = [leaf for _i, _d, _s, leaves in titles for leaf in leaves
                if cache.get(leaf["ratingKey"], leaf.get("updatedAt")) is None]
-    if missing:
-        log.info("plex: reading audio streams of %d new or changed file(s)", len(missing))
-
-        def probe(leaf):
-            try:
-                return leaf, client.audio_languages(client.metadata(leaf["ratingKey"]))
-            except Exception as exc:  # noqa: BLE001 - one unreadable file must not end the scan
-                log.warning("plex: %s: %s", leaf.get("title"), exc)
-                return leaf, None
-
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for leaf, langs in pool.map(probe, missing):
-                if langs is not None:
-                    cache.put(leaf["ratingKey"], leaf.get("updatedAt"), langs)
-        cache.save()
+    read_audio(client, cache, missing)
 
     items = []
     for item, ids, section, leaves in titles:
@@ -159,6 +181,27 @@ def scan_plex(client, targets: list[str], *, known_tvdb: set[int], known_tmdb: s
             tvdb_id=ids.get("tvdb") if not movie else None,
             media_type="movie" if movie else "show"))
     return items
+
+
+def audio_tracks(item: dict) -> list[dict]:
+    """Every audio stream of an item's files as found: tag, title, channels.
+
+    `pos` counts audio streams within one file (ffmpeg's `a:N`), which is how
+    a track is addressed when it is rewritten.
+    """
+    found = []
+    for media in item.get("Media") or []:
+        for part in media.get("Part") or []:
+            audio = [s for s in part.get("Stream") or [] if s.get("streamType") == 2]
+            for pos, stream in enumerate(audio):
+                found.append({
+                    "file": part.get("file") or "", "pos": pos,
+                    "lang": str(stream.get("languageCode") or "und").lower(),
+                    "title": str(stream.get("title") or ""),
+                    "channels": int(stream.get("channels") or 0),
+                    "default": bool(stream.get("default")),
+                })
+    return found
 
 
 def _files(leaf: dict) -> list[str]:

@@ -87,9 +87,11 @@ def test_display_and_media_mappings():
 
 def test_catalog_covers_targets_and_discovery_languages():
     ids = {e.id for e in catalog()}
-    assert {"en", "es", "es-MX", "es-VE", "es-419", "es-ES", "ja"} <= ids
+    assert {"en", "es", "es-MX", "es-VE", "es-AR", "es-CO", "es-CL", "es-419", "es-ES", "ja"} <= ids
     assert {"de", "fr", "it", "pt", "ko", "zh", "ru", "hi", "ar", "nl", "sv"} <= ids
-    assert [e.id for e in supported_locales("es")] == ["es", "es-MX", "es-VE", "es-419", "es-ES"]
+    assert [e.id for e in supported_locales("es")] == [
+        "es", "es-MX", "es-VE", "es-AR", "es-CO", "es-CL", "es-419", "es-ES"
+    ]
 
 
 def test_spanish_direction_texts_match_the_legacy_translator_wording():
@@ -99,11 +101,16 @@ def test_spanish_direction_texts_match_the_legacy_translator_wording():
         "Spanish from Spain with consistent regional vocabulary and forms of address."
     )
     assert "Venezuelan Spanish" in get("es-VE").direction
+    assert get("es-AR").direction.startswith(
+        "Rioplatense Spanish (Argentina) for studio dubbing."
+    )
+    assert "Colombian Spanish for studio dubbing." in get("es-CO").direction
+    assert "Chilean Spanish for studio dubbing." in get("es-CL").direction
     assert get("es").direction == ""
 
 
 def test_latin_american_locales_share_the_spain_contrast_rules():
-    for locale in ("es-419", "es-MX", "es-VE"):
+    for locale in ("es-419", "es-MX", "es-VE", "es-AR", "es-CO", "es-CL"):
         direction = get(locale).direction
         assert "never vosotros" in direction
         assert "simple past over the present perfect" in direction
@@ -123,6 +130,23 @@ def test_latin_american_locales_share_the_spain_contrast_rules():
     assert "vale" not in get("es-ES").direction
 
 
+def test_es_ar_direction_instructs_voseo_not_tuteo():
+    direction = get("es-AR").direction
+    assert "never tuteo" in direction
+    assert "vos tenés" in direction and "vos querés" in direction
+    assert "hablá" in direction and "vení" in direction
+    # ustedes over vosotros still holds; the -éis ending stays Spain's.
+    assert "never vosotros" in direction and "tenéis" in direction
+    assert "che" in direction and "boludo" in direction
+
+
+def test_new_locales_keep_their_register_notes_measured():
+    assert "usted broadly" in get("es-CO").direction
+    assert "parcero" in get("es-CO").direction and "tinto" in get("es-CO").direction
+    cl = get("es-CL").direction
+    assert "Default to tuteo" in cl and "cachai" in cl and "weón is vulgar" in cl
+
+
 def test_discovery_maps_delegate_to_the_catalog():
     assert discovery.NAME_TO_ISO2["spanish"] == "es"
     assert discovery.NAME_TO_ISO2["flemish"] == "nl"
@@ -136,8 +160,8 @@ def test_discovery_maps_delegate_to_the_catalog():
 def test_mux_lang3_comes_from_the_catalog():
     from doblarr.stages import mux
 
-    assert mux._LANG3["fr"] == "fre"
-    assert mux._LANG3["zh"] == "chi"
+    assert mux.LANG3["fr"] == "fre"
+    assert mux.LANG3["zh"] == "chi"
 
 
 def test_resolver_prefers_explicit_matching_locale():
@@ -372,6 +396,9 @@ def test_translator_direction_uses_the_resolved_locale():
     assert "Venezuelan Spanish" in translation_direction({"locale": "es-VE"}, "es")
     assert "Venezuelan Spanish" not in translation_direction({"locale": "es-VE"}, "fr")
     assert "Mexican Spanish" in translation_direction({"locale": "es-MX"}, "es-MX")
+    assert "voseo" in translation_direction({"locale": "es-AR"}, "es-AR")
+    assert "Colombian Spanish" in translation_direction({"locale": "es-CO"}, "es-CO")
+    assert "Chilean Spanish" in translation_direction({"locale": "es-CL"}, "es-CL")
     assert translation_direction({"locale": "auto"}, "es") == translation_direction({}, "es")
 
 
@@ -382,8 +409,8 @@ def test_review_telemetry_and_versions_record_the_locale(tmp_path):
     from doblarr.versions import preserve_version
 
     job = DubJob(tmp_path / "movie.mkv", "en", "es", target_locale="es-MX")
-    job.segments = [Segment(0, 1, 2, "Hello", text_translated="Hola", speaker="GINKO")]
-    job.speakers = {"GINKO": Speaker("GINKO")}
+    job.segments = [Segment(0, 1, 2, "Hello", text_translated="Hola", speaker="SORA")]
+    job.speakers = {"SORA": Speaker("SORA")}
     report = RunReport(job, tmp_path)
     assert report.data["language"] == "es"
     assert report.data["locale"] == "es-MX"
@@ -425,14 +452,14 @@ def test_series_routes_accept_and_deduplicate_regional_locales(client_factory, t
     first, second = setup_series(client, tmp_path)
     store = client.app.state.jobs
 
-    assert client.get("/api/series/79214/episodes?target_lang=es-419").status_code == 200
-    assert client.get("/api/series/79214/episodes?target_lang=es-VE").status_code == 200
-    canonical = client.get("/api/series/79214/episodes?target_lang=es-mx").json()
+    assert client.get("/api/series/81234/episodes?target_lang=es-419").status_code == 200
+    assert client.get("/api/series/81234/episodes?target_lang=es-VE").status_code == 200
+    canonical = client.get("/api/series/81234/episodes?target_lang=es-mx").json()
     assert canonical["target_lang"] == "es-MX"
-    assert client.get("/api/series/79214/episodes?target_lang=es-MXX").status_code == 422
+    assert client.get("/api/series/81234/episodes?target_lang=es-MXX").status_code == 422
 
     response = client.post(
-        "/api/series/79214/queue",
+        "/api/series/81234/queue",
         json={"episode_ids": [1, 2], "target_lang": "es-mx", "missing_only": False},
     )
     assert response.status_code == 200
@@ -441,13 +468,13 @@ def test_series_routes_accept_and_deduplicate_regional_locales(client_factory, t
     assert all(j["target_lang"] == "es" and j["target_locale"] == "es-MX" for j in jobs)
 
     again = client.post(
-        "/api/series/79214/queue",
+        "/api/series/81234/queue",
         json={"episode_ids": [1, 2], "target_lang": "es-MX", "missing_only": False},
     )
     assert again.json()["queued"] == []  # same locale, different case: no double-queue
 
     other = client.post(
-        "/api/series/79214/queue",
+        "/api/series/81234/queue",
         json={"episode_ids": [1], "target_lang": "es-VE", "missing_only": False},
     )
     assert len(other.json()["queued"]) == 1  # a different locale is a different dub

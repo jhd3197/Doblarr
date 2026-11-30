@@ -13,37 +13,54 @@ test.beforeEach(async ({ page }) => {
   await mockLibraryItems(page, LIBRARY);
 });
 
+test('an unknown address says so instead of landing on Overview', async ({ page }) => {
+  await page.goto('/no-such-page');
+  await expect(page.getByText('Page not found.')).toBeVisible();
+  await page.getByRole('link', { name: '← Overview' }).click();
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test('the first visit follows the OS theme and a saved choice wins', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/settings/voices');
+  await expect(page.locator('#app')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('.msk-page')).toHaveClass(/t-dark/);  // the settings kit follows the app theme
+  await page.locator('[data-theme-set="light"]').click();
+  await expect(page.locator('.msk-page')).toHaveClass(/t-light/);
+  await page.reload();
+  await expect(page.locator('#app')).toHaveAttribute('data-theme', 'light');
+});
+
 test('nested routes load modules and save real settings', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto('/settings/voices');
-  const field = page.locator('.frow').filter({ hasText: 'Voice approach' });
+  await page.goto('/settings?section=voices');
+  const field = page.locator('.msk-field').filter({ hasText: 'Voice approach' });
   await field.getByRole('button', { name: 'preset', exact: true }).click();
   const saved = page.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST');
-  await page.locator('#saveSettings').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   expect((await (await saved).json()).config.dub.voice_mode).toBe('preset');
-  await expect(page.locator('#saveStatus')).toHaveText('Saved ✓');
+  await expect(page.locator('.msk-save')).toContainText('All changes saved');
   await page.reload();
   await expect(field.getByRole('button', { name: 'preset', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(errors).toEqual([]);
 });
 
 test('translation region and named versions persist in settings', async ({ page }) => {
-  await page.goto('/settings/translate');
-  await page.locator('.frow').filter({ hasText: 'Spanish region' })
-    .getByRole('button', { name: 'es-419', exact: true }).click();
+  await page.goto('/settings?section=translate');
+  await page.getByLabel('Spanish region').selectOption('es-419');
   let saved = page.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST');
-  await page.locator('#saveSettings').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   expect((await (await saved).json()).config.translate.locale).toBe('es-419');
-  await page.goto('/settings/output');
-  await page.locator('.frow').filter({ hasText: 'Version name' }).locator('input').fill('LATAM quiet');
+  await page.getByRole('button', { name: 'Output', exact: true }).click();
+  await page.getByLabel('Version name').fill('LATAM quiet');
   saved = page.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST');
-  await page.locator('#saveSettings').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   const config = (await (await saved).json()).config;
   expect(config.dub.version_name).toBe('LATAM quiet');
   expect(config.dub.preserve_versions).toBe(true);
   await page.reload();
-  await expect(page.locator('.frow').filter({ hasText: 'Version name' }).locator('input')).toHaveValue('LATAM quiet');
+  await expect(page.getByLabel('Version name')).toHaveValue('LATAM quiet');
 });
 
 test('finished dubs show independent script and dub identities', async ({ page }) => {
@@ -119,7 +136,7 @@ test('movie tabs have persistent deep links and normalize unsupported tabs', asy
   await expect(page).toHaveURL(/\/title\/tmdb-42\/plan$/);
 });
 
-test('the Hardware tab shows the probe and offers its devices', async ({ page }) => {
+test('the Hardware section shows the probe and offers its devices', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/hardware*', route => route.fulfill({ json: {
@@ -128,10 +145,9 @@ test('the Hardware tab shows the probe and offers its devices', async ({ page })
       free_bytes: 6 * 1024 ** 3, usable_by: ['separate', 'diarize', 'transcribe'] }],
     libraries: { demucs: true }, notes: [], memory: [],
   } }));
-  await page.goto('/settings/hardware');
-  await expect(page.locator('#settingsGroups')).toContainText('cuda:0 — Test GPU');
-  const device = page.locator('.frow').filter({ hasText: 'Default device' });
-  await expect(device.getByRole('button', { name: 'cuda:0', exact: true })).toBeVisible();
+  await page.goto('/settings?section=hardware');
+  await expect(page.locator('#hardwareInfo')).toContainText('cuda:0 — Test GPU');
+  await expect(page.getByLabel('Default device').locator('option')).toHaveText(['auto', 'cpu', 'cuda', 'cuda:0']);
   await expect(page.locator('#workerStatus')).toHaveText('worker online · cuda:0');
   expect(errors).toEqual([]);
 });

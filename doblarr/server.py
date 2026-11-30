@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
-import queue
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -15,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .auth import build_api_key_dependency
+from . import __version__
+from .auth import build_api_key_dependency, build_host_check
 from .clients.speech import SpeechError
 from .config import Config
 from .errors import ConfigError, DoblarrError, NotFoundError
@@ -23,8 +22,12 @@ from .events import EventBus
 from .jobs import JobStore, Worker, import_legacy_json
 from .library_service import LibraryService
 from .logging_setup import attach_log_stream
+from .marcarr_app import WEBHOOK_PATH as MARCARR_HOOK
+from .marcarr_app import Registrar
 from .routes import adaptive as adaptive_routes
 from .routes import analysis as analysis_routes
+from .routes import audio_languages as audio_language_routes
+from .routes import cast as cast_routes
 from .routes import characters as character_routes
 from .routes import configuration as configuration_routes
 from .routes import jobs as job_routes
@@ -34,30 +37,42 @@ from .routes import library as library_routes
 from .routes import memory as memory_routes
 from .routes import narrative as narrative_routes
 from .routes import packs as pack_routes
+from .routes import research as research_routes
 from .routes import series as series_routes
 from .routes import studio as studio_routes
 from .routes import templates as template_routes
 from .routes import titles as title_routes
 from .routes import voice_catalog as catalog_routes
+from .routes import voice_studies as voice_study_routes
 from .routes import watch as watch_routes
 from .scheduler import Scheduler
 from .services import Services
 from .store import Database
 
 log = logging.getLogger("doblarr.server")
-# The web UI is the React build (ui/, `npm run build:ui`). An installed
-# package carries it as doblarr/web; a checkout serves ui/dist.
+
+
+def _web_dir(package: Path) -> Path:
+    """The React build (ui/, `npm run build:ui`). An installed package carries it
+    as doblarr/web (setup.py) or doblarr/ui (the standalone release pipeline,
+    docs/RELEASING.md); a checkout serves ui/dist."""
+    for name in ("web", "ui"):
+        if (package / name).is_dir():
+            return package / name
+    return package.parent / "ui" / "dist"
+
+
 # DOBLARR_UI_DIR points at another build (the browser tests use it).
-WEB_DIR = Path(__file__).resolve().parent / "web"
-if not WEB_DIR.is_dir():
-    WEB_DIR = Path(__file__).resolve().parent.parent / "ui" / "dist"
+WEB_DIR = _web_dir(Path(__file__).resolve().parent)
 if os.environ.get("DOBLARR_UI_DIR"):
     WEB_DIR = Path(os.environ["DOBLARR_UI_DIR"])
 SHUTDOWN_TIMEOUT = 5.0  # seconds to wait for worker/scheduler threads
 SSE_HEARTBEAT = 15.0    # seconds between `: ping` comments
+MARCARR_HOOK_BYTES = 64 * 1024  # a module status block is a few hundred bytes
 
 
-def create_app(config: Config | None = None) -> FastAPI:
+def create_app(config: Config | None = None, port: int | None = None) -> FastAPI:
+    """`port`: the port this app is served on, when it is not `web.port`."""
     config = config or Config.load()
 
     # Job queue + background worker; periodic rescan scheduler. Both start with
@@ -67,6 +82,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     ensure_starter_pack(db, config.get("knowledge", {}))
     store = JobStore(db)
+    store.reset_running()  # jobs a previous process left running resume from checkpoints
     import_legacy_json(store, config.work_dir / "jobs.json")
     bus = EventBus()
     attach_log_stream(bus)  # log records flow onto the SSE stream (topic: log)
@@ -75,12 +91,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                     events=bus, services=services)
     library = LibraryService(config, db, bus, services)
     scheduler = Scheduler(config, library.scan_and_label, events=bus)
+    registrar = Registrar(config, port)   # tells Marcarr, when configured, that Doblarr uses it
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         worker.start()
         scheduler.start()
+        registrar.start()   # returns at once; the call to Marcarr runs on its own thread
         yield
+        registrar.stop()
         scheduler.stop()
         worker.stop()
         for thread in (scheduler, worker):
@@ -90,13 +109,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         library.debouncer.cancel()
         db.close()
 
-    app = FastAPI(title="Doblarr", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Doblarr", version=__version__, lifespan=lifespan)
+    app.middleware("http")(build_host_check(config))
     app.state.jobs = store
     app.state.worker = worker
     app.state.scheduler = scheduler
     app.state.events = bus
     app.state.services = services
     app.state.library = library
+    app.state.marcarr = registrar
 
     @app.exception_handler(DoblarrError)
     async def doblarr_error_handler(request: Request, exc: DoblarrError):
@@ -119,8 +140,10 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @api.get("/api/health/ready")
     def ready():
-        """Readiness: speech service reachable and at least one *arr source configured."""
+        """Readiness: worker alive, speech service reachable, an *arr source configured."""
         problems: list[str] = []
+        if not worker.is_alive():
+            problems.append("the job worker is not running; restart Doblarr")
         conn = config.get("connect", {})
         if not ((conn.get("radarr_url") and conn.get("radarr_api_key"))
                 or (conn.get("sonarr_url") and conn.get("sonarr_api_key"))):
@@ -146,15 +169,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         Browsers can't set headers on EventSource, so pass the API key as
         `?api_key=` (the auth dependency accepts it).
         """
-        q = bus.subscribe()
+        q = bus.subscribe_async()
 
         async def stream():
             try:
                 while True:
                     try:
-                        event = await asyncio.to_thread(q.get, timeout=SSE_HEARTBEAT)
+                        event = await q.get(timeout=SSE_HEARTBEAT)
                         yield f"data: {json.dumps(event)}\n\n"
-                    except queue.Empty:
+                    except TimeoutError:
                         yield ": ping\n\n"
             finally:
                 bus.unsubscribe(q)
@@ -163,8 +186,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             stream(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    api.include_router(configuration_routes.build_router(config, library, services))
+    api.include_router(configuration_routes.build_router(config, library, services, registrar))
     api.include_router(library_routes.build_router(config, library, services, worker))
+    api.include_router(audio_language_routes.build_router(config, library, services, worker))
     api.include_router(language_routes.build_router())
     api.include_router(knowledge_routes.build_router(config, services, db))
     api.include_router(pack_routes.build_router(config, services, db))
@@ -176,11 +200,28 @@ def create_app(config: Config | None = None) -> FastAPI:
     api.include_router(studio_routes.build_router(config, store, worker, bus))
     api.include_router(catalog_routes.build_router(config, services, db))
     api.include_router(character_routes.build_router(config, services, db))
+    api.include_router(voice_study_routes.build_router(config, db))
     api.include_router(narrative_routes.build_router(config, store))
+    api.include_router(cast_routes.build_router(config, db))
+    api.include_router(research_routes.build_router(config, store, bus))
     api.include_router(template_routes.build_router(config, db))
     api.include_router(adaptive_routes.build_router(config, store, bus))
     api.include_router(watch_routes.build_router(config, store))
     app.include_router(api)
+
+    @app.post(MARCARR_HOOK)
+    async def marcarr_hook(request: Request):
+        """Marcarr's "modules.changed" call. No API key: Marcarr has none of ours;
+        the signature over the body, made with the registration's secret, is the
+        credential, and nothing is read from an unsigned call."""
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MARCARR_HOOK_BYTES:
+                raise StarletteHTTPException(413, "the body is too large")
+        if not registrar.webhook(body, request.headers):
+            raise StarletteHTTPException(401, "missing or invalid signature")
+        return {"ok": True}
 
     # index.html and the public files keep their names across updates, so they
     # revalidate ("no-cache" still answers unchanged files with a 304 from

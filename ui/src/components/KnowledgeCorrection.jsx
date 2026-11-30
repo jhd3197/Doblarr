@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, apiUrl } from '../lib/api.js';
+import { api } from '../lib/api.js';
+import { previewSample } from '../lib/voices.js';
 import { baseLanguage as baseOf } from '../lib/languages.js';
-import { safeGet } from '../lib/storage.js';
 import { scopeOptions } from '../lib/knowledge.js';
 
-const READY = ['completed', 'done', 'ready', 'success'];
-const FAILED = ['failed', 'error', 'cancelled', 'canceled'];
+const REGISTERS = [['', 'Unset'], ['formal', 'Formal'], ['neutral', 'Neutral'],
+  ['colloquial', 'Colloquial'], ['vulgar', 'Vulgar']];
 
 // Audition a text through the voice-catalog preview mechanism, polling until
 // ready. Polling stops when the component using it unmounts.
@@ -26,25 +26,8 @@ export function useVoiceSample() {
     const set = patch => { if (alive()) setState(s => ({ ...s, ...patch })); };
     set({ status: 'Generating a short sample…', busy: true });
     try {
-      const response = await api('voice-catalog/preview', { method: 'POST', json: { key, text, language } });
-      const deadline = Date.now() + 180000;
-      const poll = async () => {
-        if (!alive()) return;
-        try {
-          const result = await api(`voice-catalog/preview/${response.id}`);
-          if (!alive()) return;
-          if (READY.includes(result.status)) {
-            const apiKey = safeGet('doblarr_api_key', '');
-            set({ src: apiUrl(`voice-catalog/preview/${response.id}/audio`)
-              + (apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : ''), status: 'Sample ready.', busy: false });
-          } else if (FAILED.includes(result.status)) {
-            set({ status: result.error || 'Voice sample failed.', busy: false });
-          } else if (Date.now() > deadline) {
-            set({ status: 'Still processing in Voicebox.', busy: false });
-          } else setTimeout(poll, 1500);
-        } catch (error) { set({ status: error.message, busy: false }); }
-      };
-      poll();
+      const src = await previewSample({ key, text, language }, { current: alive });
+      if (src) set({ src, status: 'Sample ready.', busy: false });
     } catch (error) { set({ status: error.message, busy: false }); }
   }, []);
 
@@ -76,7 +59,7 @@ export function KnowledgeCorrection({
   const audioRef = useRef(null);
   const isTerm = kind === 'term';
   const [scopes] = useState(() => scopeOptions({ lineRef, titleRef, showRef }));
-  const [form, setForm] = useState({ phrase, source: sourceForm, replacement: '', scope: 0, text });
+  const [form, setForm] = useState({ phrase, source: sourceForm, replacement: '', scope: 0, text, register: '' });
   const [preview, setPreview] = useState('');
   const [resolved, setResolved] = useState('');
   const [status, setStatus] = useState('');
@@ -98,6 +81,7 @@ export function KnowledgeCorrection({
     const draftEngine = engine || 'chatterbox';
     return {
       entry: { phrase: form.phrase.trim(), kind, locale, source_form: isTerm ? form.source.trim() : '',
+        register: isTerm && form.register ? form.register : null,
         scope: scope.value, scope_ref: scope.ref },
       realization: isTerm ? null : { entry_id: 'draft', engine: draftEngine, replacement: form.replacement.trim() || ' ' },
       text: form.text, engine: draftEngine, voice, title_ref: titleRef, show_ref: showRef, line_ref: lineRef,
@@ -150,6 +134,10 @@ export function KnowledgeCorrection({
           : <label>Replacement spelling
             <input className="input correction-replacement" maxLength={300} placeholder="How it should be spelled for the speech engine"
               value={form.replacement} onChange={set('replacement')} /></label>}
+        {isTerm && <label>Register
+          <select className="input correction-register" aria-label="Register" value={form.register} onChange={set('register')}>
+            {REGISTERS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>}
         <label>Apply this rule
           <select className="input correction-scope" aria-label="Rule scope" value={scopes[form.scope].value} onChange={set('scope')}>
             {scopes.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}

@@ -67,6 +67,22 @@ def test_download_rejects_path_traversal(tmp_path):
         packs.download_pack(db, {}, "../config", tmp_path)
 
 
+def test_register_round_trips_through_packs(tmp_path):
+    db = Database(tmp_path / "test.db")
+    document = release()
+    document["entries"][0]["register"] = "colloquial"
+    document["content_sha256"] = packs.content_hash(document["entries"])
+    install(db, document)
+    assert ks.entries_at(db, {"test-term": 1})[0].register == "colloquial"
+    install(db, release("2", 2))  # a release without register still validates
+    assert ks.entries_at(db, {"test-term": 2})[0].register is None
+    bad = release("3", 3)
+    bad["entries"][0]["register"] = "street"
+    bad["content_sha256"] = packs.content_hash(bad["entries"])
+    with pytest.raises(packs.PackError):
+        install(db, bad)
+
+
 def test_recipe_pack_pin_survives_new_active_release(tmp_path):
     from doblarr.jobs import JobStore
 
@@ -78,3 +94,14 @@ def test_recipe_pack_pin_survives_new_active_release(tmp_path):
                     overrides={"knowledge.pack_releases": {"test": "1"}})
     assert job.knowledge_snapshot["entries"]["test-term"] == 1
     assert ks.active_installed_pins(db)["entries"]["test-term"] == 2
+
+
+@pytest.mark.parametrize("version", ["0.1.19", "0.1.19.dev0", "0.1.19.post1"])
+def test_app_versions_compares_the_release_segment(monkeypatch, version):
+    monkeypatch.setattr(packs, "__version__", version)
+    for accepted in (">=0.1", ">=0.1.19"):
+        assert packs.PackManifest(**release(), app_versions=accepted).app_versions == accepted
+    with pytest.raises(ValueError, match="pack requires app >=0.1.20"):
+        packs.PackManifest(**release(), app_versions=">=0.1.20")
+    with pytest.raises(ValueError, match="must look like"):
+        packs.PackManifest(**release(), app_versions=">=0.1.dev0")

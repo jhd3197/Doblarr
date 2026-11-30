@@ -86,3 +86,30 @@ test('a voice nobody cast yet can be cast as a character of a show', async ({ pa
   expect(traits).toMatchObject({ key: 'profile:vb-x', character: 'Ren', show: 'tvdb-81234', show_name: 'Harbor Lights' });
   await expect(page).toHaveURL(/\/voices\/character%3Achr-r$/);
 });
+
+test('a character shows who voices them in published versions, as reference only', async ({ page, request }) => {
+  const made = await (await request.post('/api/characters', { data: { series_id: 'show:tvdb:81234', name: 'Mina' } })).json();
+  await routes(page);
+  // The real profile is read through the test's own client: the page may drop
+  // one of its two profile requests, which would dispose a route.fetch() response.
+  const real = await (await request.get(`/api/characters/${made.id}/profile`)).json();
+  real.character.published = { source: 'anilist', voice_actors: [
+    { name: 'Aki Sora', language: 'Japanese', sources: ['anilist', 'ann'] },
+    { name: 'Lucia Prado', language: 'Spanish', sources: ['ann'] }] };
+  await page.route(`**/api/characters/${made.id}/profile`, route => route.fulfill({ json: real }));
+  await page.goto(`/voices/character:${made.id}`);
+  const block = page.locator('[data-published-voices]');
+  await expect(block).toContainText('Japanese: Aki Sora per anilist, ann');
+  await expect(block).toContainText('Spanish: Lucia Prado per ann');
+  await expect(block).toContainText('never picks a voice');
+});
+
+test('a loose voice row opens from the keyboard with Space', async ({ page }) => {
+  await routes(page);
+  await page.route('**/api/characters', route => route.fulfill({ json: { series_id: '', characters: [] } }));
+  await page.goto('/voices');
+  await page.getByRole('button', { name: /Working clones/ }).click();
+  await page.locator('.voices-table tbody tr').focus();
+  await page.keyboard.press('Space');
+  await expect(page).toHaveURL(/\/voices\/.*vb-x/);
+});
