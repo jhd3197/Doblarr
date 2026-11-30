@@ -4,22 +4,33 @@
 Server logs go to `<general.log_file>` (default `<work_dir>/logs/doblarr.log`)
 via a RotatingFileHandler, and uvicorn's loggers are folded into the same
 format and handlers (`uvicorn.run(..., log_config=None)` leaves them to us).
+
+The handlers, the rotation, the uvicorn folding and the masking are Marcarr's
+shared `logs.setup`, with Doblarr's line format. It replaces every root handler
+on each setup, and masks what looks like a credential (`api_key=` in a URL,
+`token=`, a bearer token, a registered secret) as `***` in every line. The
+level name is read Doblarr's way, handed in as `parse_level`: any name
+`logging` knows counts ("WARN" too), and an unknown one means INFO rather than
+"not set". The live log is Doblarr's own bus handler, so Marcarr's in-memory
+stream is left off.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import suppress
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-FORMAT = "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
-DATEFMT = "%H:%M:%S"
-MAX_BYTES = 5 * 1024 * 1024
-BACKUPS = 3
+from marcarr.common import logs
 
-UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+FORMAT = "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
+DATEFMT = "%Y-%m-%d %H:%M:%S"
+MAX_BYTES = 10 * 1024 * 1024
+BACKUPS = 5
+
+# Browsers send the API key in the query string where they cannot set a header
+# (event streams, media); it must not land in a log file or the log stream.
+MASK = "***"
 
 # The bus itself must never feed back into the bus (recursion guard).
 _BUS_MUTED_LOGGERS = {"doblarr.events"}
@@ -56,11 +67,9 @@ def attach_log_stream(bus, level: int = logging.INFO) -> None:
     root.addHandler(BusLogHandler(bus, level=level))
 
 
-def _level(verbose: bool) -> int:
-    name = os.environ.get("DOBLARR_LOG_LEVEL") or os.environ.get("LOG_LEVEL")
-    if name:
-        return getattr(logging, name.strip().upper(), logging.INFO)
-    return logging.DEBUG if verbose else logging.INFO
+def _level(name: str) -> int:
+    found = getattr(logging, name.upper(), None)
+    return found if isinstance(found, int) else logging.INFO
 
 
 def log_file_for(config) -> Path:
@@ -70,28 +79,9 @@ def log_file_for(config) -> Path:
 
 def setup_logging(config=None, verbose: bool = False, uvicorn: bool = False) -> None:
     """Configure root logging; call once at process entry (see doblarr.cli)."""
-    level = _level(verbose)
-    fmt = logging.Formatter(FORMAT, DATEFMT)
-    root = logging.getLogger()
-    root.setLevel(level)
-    for handler in list(root.handlers):
-        root.removeHandler(handler)
-
-    console = logging.StreamHandler()
-    console.setFormatter(fmt)
-    root.addHandler(console)
-
-    if config is not None:
-        path = log_file_for(config)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = RotatingFileHandler(path, maxBytes=MAX_BYTES,
-                                           backupCount=BACKUPS, encoding="utf-8")
-        file_handler.setFormatter(fmt)
-        root.addHandler(file_handler)
-
-    if uvicorn:
-        for name in UVICORN_LOGGERS:
-            lg = logging.getLogger(name)
-            lg.handlers.clear()
-            lg.setLevel(level)
-            lg.propagate = True
+    # uvicorn=True: one line per UI poll would rotate a failed job's traceback out
+    # of the file within a night, so access lines appear only when debugging.
+    logs.setup(None, "doblarr", path=log_file_for(config) if config is not None else None,
+               verbose=verbose, env_wins=True, parse_level=_level, uvicorn=uvicorn,
+               format=FORMAT, datefmt=DATEFMT, max_bytes=MAX_BYTES, backups=BACKUPS,
+               mask=MASK, replace=True, stream=False)

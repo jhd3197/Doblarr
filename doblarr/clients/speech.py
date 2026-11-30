@@ -43,7 +43,7 @@ class SpeechClient(ArrClient):
     # Engines whose curated preset voices the voice catalog lists.
     preset_engines: tuple[str, ...] = ()
 
-    def __init__(self, base_url: str, timeout: int = 600, headers: dict | None = None):
+    def __init__(self, base_url: str, timeout: float = 600, headers: dict | None = None):
         super().__init__(base_url, timeout=timeout, headers=headers)
         self.observer = None
 
@@ -72,7 +72,7 @@ class SpeechClient(ArrClient):
         return None
 
     # -- service ----------------------------------------------------------
-    def health(self, timeout: int = 15) -> dict:
+    def health(self, timeout: float = 15) -> dict:
         raise NotImplementedError
 
     def llm_generate(self, prompt: str, system: str | None = None, **options) -> str:
@@ -128,7 +128,7 @@ class SpeechClient(ArrClient):
 
     def _check_direction(self, engine: str | None, instruct: str | None) -> None:
         if instruct and not self.supports_direction(engine or ""):
-            raise self._error(
+            raise self._fail(
                 f"{self.service} engine {engine or '(default)'} does not accept "
                 "delivery instructions")
 

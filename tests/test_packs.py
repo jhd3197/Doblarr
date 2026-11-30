@@ -94,3 +94,14 @@ def test_recipe_pack_pin_survives_new_active_release(tmp_path):
                     overrides={"knowledge.pack_releases": {"test": "1"}})
     assert job.knowledge_snapshot["entries"]["test-term"] == 1
     assert ks.active_installed_pins(db)["entries"]["test-term"] == 2
+
+
+@pytest.mark.parametrize("version", ["0.1.19", "0.1.19.dev0", "0.1.19.post1"])
+def test_app_versions_compares_the_release_segment(monkeypatch, version):
+    monkeypatch.setattr(packs, "__version__", version)
+    for accepted in (">=0.1", ">=0.1.19"):
+        assert packs.PackManifest(**release(), app_versions=accepted).app_versions == accepted
+    with pytest.raises(ValueError, match="pack requires app >=0.1.20"):
+        packs.PackManifest(**release(), app_versions=">=0.1.20")
+    with pytest.raises(ValueError, match="must look like"):
+        packs.PackManifest(**release(), app_versions=">=0.1.dev0")
