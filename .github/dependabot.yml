@@ -7,6 +7,13 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    ignore:
+      # OpenCV 5 drops cv2.CascadeClassifier, which AnimeCascade
+      # (doblarr/vision/faces.py), the anime face detector, loads its
+      # lbpcascade-animeface model with. pyproject.toml pins <5 for the same
+      # reason; a major bump is a manual move, after that detector is replaced.
+      - dependency-name: opencv-python-headless
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     target-branch: dev
