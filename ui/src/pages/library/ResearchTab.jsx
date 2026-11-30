@@ -419,7 +419,7 @@ export function ResearchTab({ item, targets }) {
       {!enabled && (
         <div className="panel title-panel research-off" id="researchOff">
           <p className="title-panel-sub">Title research is off, so nothing here reaches the internet. What was found earlier is still shown.
-            {' '}<Link to="/settings/research">Turn it on in Settings</Link>.</p>
+            {' '}<Link to="/settings?section=research">Turn it on in Settings</Link>.</p>
         </div>
       )}
       <div className="panel title-panel">
