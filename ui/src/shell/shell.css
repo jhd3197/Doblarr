@@ -44,7 +44,7 @@ a.navitem { text-decoration: none; }
 .empty { padding: 22px 10px; color: var(--muted); }
 .note { color: var(--muted); font-size: 13px; }
 
-.modal-dialog { border: 0; padding: 0; background: transparent; color: inherit; }
+.modal-dialog { border: 0; padding: 0; background: transparent; color: var(--color-text); }
 .modal-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .modal-card { width: min(440px, 92vw); padding: 22px 24px; }
 .modal-title { margin: 0 0 4px; font-size: 18px; }

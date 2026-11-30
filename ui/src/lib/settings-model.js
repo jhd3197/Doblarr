@@ -3,32 +3,27 @@ const T = (k, l, h = "") => ({ k, l, h, t: "text" });
 const N = (k, l, h = "") => ({ k, l, h, t: "number" });
 const C = (k, l, o, h = "") => ({ k, l, o, h, t: "choice" });
 const B = (k, l, h = "") => C(k, l, ["On", "Off"], h);
+// A secret comes back masked; a new one is sent when typed, and "" after Clear.
+const S = (k, l, h = "") => ({ k, l, h, t: "secret" });
+const U = (k, l, h = "") => ({ k, l, h, t: "url" });
+const P = (k, l, h = "") => ({ k, l, h, t: "path" });
+// Read once when the process starts: a saved change waits for a restart.
+const R = field => ({ ...field, restart: true });
 const L = (k, l, h = "") => ({ k, l, h, t: "list" });
 const J = (k, l, h = "") => ({ k, l, h, t: "json" });
-// Read-only status block, drawn by settings.js from `id`; never saved.
+// Read-only status block, drawn by the settings page from `id`; never saved.
 const I = (id, l, h = "") => ({ id, l, h, t: "info" });
 const group = (title, fields) => ({ title, fields });
-const tab = (id, title, groups) => ({ id, title, groups });
+const tab = (id, label, groups) => ({ id, label, groups });
 
 // Fallback device choices when the hardware probe is unavailable; the real
 // list comes from /api/capabilities.hardware (applyDeviceOptions).
 const DEVICES = ["auto", "cpu", "cuda", "mps"];
 const STAGE_DEVICES = ["inherit", ...DEVICES];
 
-const TABS = [
-  tab("connections", "Connections", [
-    group("Radarr & Sonarr", [T("connect.radarr_url", "Radarr URL"),
-      T("connect.radarr_api_key", "Radarr API key"), T("connect.sonarr_url", "Sonarr URL"),
-      T("connect.sonarr_api_key", "Sonarr API key")]),
-    group("Plex", [T("connect.plex_url", "Plex URL"), T("connect.plex_token", "Plex token"),
-      B("plex.auto_refresh", "Refresh Plex after dubbing")]),
-    group("Speech service", [
-      C("speech.backend", "Speech service", ["voicebox", "voicestudio"], "Which service clones voices and speaks the lines."),
-      T("voicebox.base_url", "voicebox URL"), N("voicebox.timeout_seconds", "voicebox timeout (seconds)"),
-      T("voicestudio.base_url", "VoiceStudio URL"), T("voicestudio.api_key", "VoiceStudio API key", "Only needed when VoiceStudio is on another machine."),
-      N("voicestudio.timeout_seconds", "VoiceStudio timeout (seconds)"),
-      L("voicestudio.directable_engines", "VoiceStudio engines that take direction", "Comma-separated engine IDs you have heard follow a delivery direction.")]),
-  ]),
+// The settings sidebar, in the order and with the ids the shared settings spec
+// gives: shared sections first, then Doblarr's own.
+const SECTIONS = [
   tab("general", "General", [group("Dubbing", [
     L("general.target_languages", "Target languages", "Comma-separated language codes, such as en, es."),
     B("discovery.only_original_foreign", "Original language must differ"),
@@ -38,6 +33,34 @@ const TABS = [
     { ...C("dub.target_locale", "Target locale", [""], "Regional variety of the dub target (identity, wording and track title); Auto follows the target language. Voice accent is set separately."), emptyLabel: "Auto (from language)" },
     N("dub.audition_lines", "Audition lines", "Short audio samples selected across speakers and scenes."),
   ])]),
+  // Drawn by the kit's AuthPanel, with the field for a key of your own inside it.
+  tab("access", "Access", [{ ...group("Access", [
+    S("web.api_key", "API key", "Paste a key of your own instead of a generated one. This browser keeps working with it."),
+  ]), panel: "access" }]),
+  // Drawn by the kit's MarcarrConnectionPanel: the first three are its own rows
+  // (with its labels and hints), the rest follow the module status inside it.
+  tab("marcarr", "Marcarr", [{ ...group("Marcarr", [U("marcarr.url", "Marcarr URL"), S("marcarr.api_key", "Marcarr API key"),
+    S("marcarr.register_key", "Marcarr register key", "Optional. A key with only Marcarr's apps:register scope, used to tell Marcarr that Doblarr is connected. Blank uses the API key."),
+    B("marcarr.use_for_vision", "Use Marcarr for shots and scenes", "The visual pass reads camera cuts and scenes from Marcarr when it has analysed the same file, and works them out here otherwise."),
+  ]), panel: "marcarr" }]),
+  tab("connections", "Connections", [
+    group("Radarr & Sonarr", [U("connect.radarr_url", "Radarr URL"),
+      S("connect.radarr_api_key", "Radarr API key"), U("connect.sonarr_url", "Sonarr URL"),
+      S("connect.sonarr_api_key", "Sonarr API key")]),
+    group("Plex", [U("connect.plex_url", "Plex URL"), S("connect.plex_token", "Plex token"),
+      B("plex.auto_refresh", "Refresh Plex after dubbing")]),
+    group("Speech service", [
+      C("speech.backend", "Speech service", ["voicebox", "voicestudio"], "Which service clones voices and speaks the lines."),
+      U("voicebox.base_url", "voicebox URL"), N("voicebox.timeout_seconds", "voicebox timeout (seconds)"),
+      U("voicestudio.base_url", "VoiceStudio URL"), S("voicestudio.api_key", "VoiceStudio API key", "Only needed when VoiceStudio is on another machine."),
+      N("voicestudio.timeout_seconds", "VoiceStudio timeout (seconds)"),
+      L("voicestudio.directable_engines", "VoiceStudio engines that take direction", "Comma-separated engine IDs you have heard follow a delivery direction.")]),
+  ]),
+  tab("plex-labels", "Plex labels", [group("Labels & collections", [
+    T("filtering.tag_missing_dub", "Missing-dub label"), T("filtering.hidden_collection_name", "Hidden collection"),
+    B("filtering.kometa_handoff", "Hand off to Kometa"), P("filtering.kometa_file", "Kometa file"),
+    B("filtering.auto_label", "Auto-apply labels on each scan"),
+  ])]),
   tab("research", "Research", [group("Published dubs", [
     C("translate.published_dub", "Use the episode's own dub", ["follow", "suggest", "off"], "When the file already carries a dub in your target language, Doblarr listens to it and translates along it. Follow keeps its names, honorifics and phrasing wherever the original's meaning allows; suggest only borrows phrasing; off ignores it. Nothing leaves this machine."),
   ]), { ...group("Title research", [
@@ -46,19 +69,14 @@ const TABS = [
     C("research.depth", "How deep to look", ["quick", "standard", "deep"], "Quick opens about 5 pages and costs least; deep reads more sources and takes longer."),
     N("research.max_cost_usd", "Most to spend per question (USD)", "A run stops at this model cost. A local model costs nothing."),
     N("research.cache_days", "Reuse catalogue answers for (days)"),
-    T("research.opensubtitles_api_key", "OpenSubtitles API key", "Optional. Without it, OpenSubtitles is skipped."),
-    T("research.tmdb_api_key", "TMDB API key", "Optional. Without it, TMDB titles and translations are skipped."),
-    T("research.kitsunekko_mirror", "Japanese subtitle mirror", "Path to a local clone of a Japanese subtitle archive. Read on this machine only."),
+    S("research.opensubtitles_api_key", "OpenSubtitles API key", "Optional. Without it, OpenSubtitles is skipped."),
+    S("research.tmdb_api_key", "TMDB API key", "Optional. Without it, TMDB titles and translations are skipped."),
+    P("research.kitsunekko_mirror", "Japanese subtitle mirror", "Path to a local clone of a Japanese subtitle archive. Read on this machine only."),
   ]), desc: "Nothing found is used until you accept it: cast goes through import, notes through narrative review, terms through Knowledge." }]),
   tab("discovery", "Discovery", [group("Scanning", [
     B("discovery.auto_scan", "Auto-scan on the interval"), T("discovery.rescan_interval", "Rescan interval"),
     N("discovery.cache_ttl", "Scan cache (seconds)"), N("discovery.webhook_debounce", "Webhook debounce (seconds)"),
     C("discovery.treat_undefined_as", "Unknown audio language", ["original", "target", "ignore"]),
-  ])]),
-  tab("plexlabels", "Plex labels", [group("Labels & collections", [
-    T("filtering.tag_missing_dub", "Missing-dub label"), T("filtering.hidden_collection_name", "Hidden collection"),
-    B("filtering.kometa_handoff", "Hand off to Kometa"), T("filtering.kometa_file", "Kometa file"),
-    B("filtering.auto_label", "Auto-apply labels on each scan"),
   ])]),
   tab("speech", "Transcript", [{ ...group("Transcription", [
     C("transcribe.source", "Transcript from", ["subtitles", "whisper"]),
@@ -243,20 +261,22 @@ const TABS = [
     T("dub.track_name_template", "New track name", "Use {language_name} for the language label."),
     B("dub.preserve_versions", "Keep completed dub versions", "Save independent copies so later generations cannot replace an earlier output."),
     T("dub.version_name", "Version name", "For example: LATAM · quiet storytelling. Completed outputs also receive a content ID."),
-    T("paths.output_dir", "Output directory"),
+    P("paths.output_dir", "Output directory"),
     C("dub.output_codec", "Dubbed audio format", ["aac", "flac", "copy"]),
     T("dub.output_bitrate", "AAC bitrate"),
   ])]),
-  tab("queue", "Queue & storage", [group("Storage", [T("paths.work_dir", "Work directory")])]),
+  tab("queue", "Queue & storage", [group("Storage", [R(P("paths.work_dir", "Work directory"))])]),
   tab("advanced", "Advanced", [group("Web UI & logging", [
-    T("web.host", "Host"), N("web.port", "Port"), T("web.api_key", "API key"),
-    T("general.log_file", "Log file"),
+    R(T("web.host", "Host")), R(N("web.port", "Port")),
+    R(P("general.log_file", "Log file")),
   ])]),
+  // Always last: version, links, update status and the star prompt. Nothing to save.
+  tab("about", "About", [{ ...group("About", []), panel: "about" }]),
 ];
 
 // Flat lookup of every settings field by its config key.
 const FIELD_BY_KEY = {};
-TABS.forEach(t => t.groups.forEach(g => g.fields.forEach(f => { if (f.k) FIELD_BY_KEY[f.k] = f; })));
+SECTIONS.forEach(t => t.groups.forEach(g => g.fields.forEach(f => { if (f.k) FIELD_BY_KEY[f.k] = f; })));
 
 function isBoolField(f) { return f.t === "choice" && Array.isArray(f.o) && f.o[0] === "On"; }
 
@@ -313,4 +333,85 @@ function applyDeviceOptions(hw, current = () => undefined) {
   }
 }
 
-export { TABS, FIELD_BY_KEY, PLAN_FIELDS, isBoolField, applyLanguageOptions, applyDeviceOptions, deviceChoices };
+const MASK = /^•+$/;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// What POST /api/config takes for a draft: only the keys that differ from the
+// saved copy, nested by section. `restart` says one of them is read at start.
+function settingsPayload(saved, draft) {
+  const payload = {};
+  let restart = false;
+  for (const [section, values] of Object.entries(draft || {})) {
+    if (!values || typeof values !== "object") continue;
+    for (const [key, raw] of Object.entries(values)) {
+      const before = saved?.[section]?.[key];
+      if (same(raw, before)) continue;
+      const f = FIELD_BY_KEY[`${section}.${key}`];
+      let val = raw;
+      // A masked secret keeps the stored one: it is never sent. "" (Clear) is.
+      if (f?.t === "secret" && MASK.test(raw)) continue;
+      if (f?.t === "list" && typeof raw === "string") val = raw.split(",").map(x => x.trim()).filter(Boolean);
+      if (f?.t === "json" && typeof raw === "string") {
+        // A list setting (scene rules, custom voice models) stays a list of objects.
+        const list = Array.isArray(before);
+        try {
+          val = JSON.parse(raw);
+          const ok = list ? Array.isArray(val) && val.every(x => x && typeof x === "object" && !Array.isArray(x))
+            : val && !Array.isArray(val) && typeof val === "object" && Object.values(val).every(x => typeof x === "string");
+          if (!ok) throw new Error();
+        } catch {
+          return { error: `${f.l}: enter a JSON ${list ? "list of objects" : "object with text values"}.` };
+        }
+      }
+      if (same(val, before)) continue;
+      (payload[section] = payload[section] || {})[key] = val;
+      restart = restart || Boolean(f?.restart);
+    }
+  }
+  return { payload, restart };
+}
+
+// Each service URL with a Test button: the service POST /api/config/test/<service>
+// knows it by, its secret's config key, and the name the secret travels under.
+const TESTS = {
+  "connect.radarr_url": ["radarr", "connect.radarr_api_key", "api_key"],
+  "connect.sonarr_url": ["sonarr", "connect.sonarr_api_key", "api_key"],
+  "connect.plex_url": ["plex", "connect.plex_token", "token"],
+  "voicebox.base_url": ["voicebox"],
+  "voicestudio.base_url": ["voicestudio", "voicestudio.api_key", "api_key"],
+  "marcarr.url": ["marcarr", "marcarr.api_key", "api_key"],
+};
+const at = (doc, dotted) => dotted.split(".").reduce((o, k) => o?.[k], doc);
+
+// What the Test button of the URL field `key` sends: the draft address and the
+// draft secret as it stands. The mask stands for the stored secret (the server
+// fills it in), "" for a cleared one. Null when the field has no test.
+function connectionTest(key, draft) {
+  if (!TESTS[key]) return null;
+  const [service, secretKey, name] = TESTS[key];
+  const body = { url: String(at(draft, key) ?? "").trim() };
+  if (secretKey) body[name] = at(draft, secretKey) ?? "";
+  return { service, body };
+}
+
+// Marcarr's answer about each module Doblarr needs, as the kit's status rows.
+// Pending: asked for, waiting for approval in Marcarr. Blocked: it cannot run.
+// Degraded: it runs without an input it can do without (scenes without
+// subtitles). Off: turned off on purpose.
+function marcarrModules(status) {
+  return Object.entries(status?.modules || {}).map(([name, m]) => {
+    const blocked = m.blocked_by || [], without = m.degraded_by || [];
+    const degraded = m.enabled && (m.effective === "degraded" || without.length > 0);
+    const off = (m.effective || m.state || m.status) === "off" && !blocked.length;
+    const pending = !m.enabled && [m.state, m.effective].includes("needs_approval");
+    const state = pending ? "pending" : !m.enabled ? (off ? "off" : "blocked") : degraded ? "degraded" : "on";
+    // Marcarr's reason names the steps; the lists are the fallback when it sends none.
+    const why = m.reason || m.detail || (pending ? "Waiting for approval in Marcarr" : "")
+      || (!m.enabled && blocked.length ? `Needs ${blocked.join(", ")}` : "")
+      || (degraded && without.length ? `Runs without ${without.join(", ")}` : "");
+    const reason = [(!m.enabled || degraded) && why, m.install].filter(Boolean).join(" · ");
+    return { name, status: state, reason };
+  });
+}
+
+export { SECTIONS, FIELD_BY_KEY, settingsPayload, connectionTest, marcarrModules, PLAN_FIELDS, isBoolField, applyLanguageOptions, applyDeviceOptions, deviceChoices };

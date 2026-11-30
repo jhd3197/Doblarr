@@ -12,13 +12,18 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    ignore:
+      # The reusable release workflow is pinned to a Marcarr tag and moved by
+      # hand after a green dry run (docs/RELEASING.md).
+      - dependency-name: jhd3197/marcarr/.github/workflows/release-reusable.yml
+      - dependency-name: jhd3197/marcarr/*
   - package-ecosystem: docker     # base images in the Dockerfiles
     directory: "/"
     target-branch: dev
     schedule:
       interval: weekly
     ignore:
-      # The GPU image pins CUDA 12 to match the cu128 torch wheels and
+      # The GPU image pins CUDA 12 to match the cu129 torch wheels and
       # ctranslate2 (faster-whisper); a CUDA major bump is a manual move.
       - dependency-name: nvidia/cuda
         update-types: ["version-update:semver-major"]

@@ -3,7 +3,7 @@ import { ensure, languagesQuery } from './lib/queries.js';
 import { Shell } from './shell/Shell.jsx';
 import { BootScreen, NotFound, RootError, RouteError } from './shell/BootScreen.jsx';
 import { Overview, overviewLoader } from './pages/Overview.jsx';
-import { Settings, settingsLoader } from './pages/Settings.jsx';
+import { sectionUrl, Settings, settingsLoader } from './pages/Settings.jsx';
 import { routes as libraryRoutes } from './pages/library/routes.jsx';
 import { routes as dubsRoutes } from './pages/dubs/routes.jsx';
 import { routes as voicesRoutes } from './pages/voices/routes.jsx';
@@ -23,8 +23,9 @@ export const router = createBrowserRouter([{
     errorElement: <RouteError />,
     children: [
       { index: true, element: <Overview />, loader: overviewLoader, handle: { nav: 'Overview', title: 'Overview' } },
-      { path: 'settings', loader: () => redirect('/settings/connections') },
-      { path: 'settings/:tab', element: <Settings />, loader: settingsLoader, handle: { nav: 'Settings', title: 'Settings' } },
+      { path: 'settings', element: <Settings />, loader: settingsLoader, handle: { nav: 'Settings', title: 'Settings' } },
+      // The path form earlier releases linked to.
+      { path: 'settings/:tab', loader: ({ params }) => redirect(sectionUrl(params.tab)) },
       ...libraryRoutes,
       ...dubsRoutes,
       ...voicesRoutes,

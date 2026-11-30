@@ -4,7 +4,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from doblarr import fileio
 from doblarr.config import Config
 from doblarr.errors import InvalidSettings
 from doblarr.server import create_app
@@ -37,11 +36,11 @@ def test_a_failed_write_keeps_the_previous_file(tmp_path, monkeypatch):
     def full_disk(src, dst):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(fileio.os, "replace", full_disk)
+    monkeypatch.setattr("os.replace", full_disk)
     with pytest.raises(OSError):
         cfg.apply_and_save({"plex": {"auto_refresh": False}})
     assert path.read_text(encoding="utf-8") == before
-    assert list(tmp_path.glob("*.partial")) == []
+    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]    # no temporary file left
 
 
 def test_settings_route_answers_422_for_an_invalid_value(tmp_path, monkeypatch):
@@ -82,3 +81,14 @@ def test_a_closed_choice_refuses_values_outside_it(tmp_path, key, value):
     cfg = Config.load(tmp_path / "config.yaml")
     with pytest.raises(InvalidSettings, match=f"{key}.{next(iter(value))}"):
         cfg.apply_and_save({key: value})
+
+
+def test_the_config_path_comes_from_the_environment_unless_one_is_given(tmp_path, monkeypatch):
+    # The standalone launchers set DOBLARR_CONFIG to a folder that may not exist yet.
+    env_path = tmp_path / "config" / "config.yaml"
+    monkeypatch.setenv("DOBLARR_CONFIG", str(env_path))
+    cfg = Config.load()
+    assert cfg.path == env_path
+    cfg.apply_and_save({"dub": {"dry_run": False}})
+    assert env_path.is_file()
+    assert Config.load(tmp_path / "other.yaml").path == tmp_path / "other.yaml"

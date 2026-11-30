@@ -71,7 +71,7 @@ def _cmd_serve(args: argparse.Namespace, config: Config) -> int:
         print(f"Enter it when the web UI asks:  {key}")
     print(f"Doblarr serving on http://{host}:{port}  (UI + /api/library)")
     # log_config=None: logging_setup already configured uvicorn's loggers.
-    uvicorn.run(create_app(config), host=host, port=int(port), log_config=None)
+    uvicorn.run(create_app(config, port=int(port)), host=host, port=int(port), log_config=None)
     return 0
 
 
@@ -295,7 +295,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="doblarr", description="AI dubbing for your library")
     p.add_argument("--version", action="version", version=f"doblarr {__version__}")
     p.add_argument("-v", "--verbose", action="store_true")
-    p.add_argument("-c", "--config", default=None, help="path to config.yaml")
+    p.add_argument("-c", "--config", default=None,
+                   help="path to config.yaml (default: $DOBLARR_CONFIG, else ./config.yaml)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="check the speech service is reachable")

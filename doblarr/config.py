@@ -32,18 +32,25 @@ DEFAULTS: dict[str, Any] = ConfigModel().model_dump()
 SECRET_KEYS = {
     "connect.radarr_api_key", "connect.sonarr_api_key", "connect.plex_token",
     "web.api_key", "notify.discord_webhook", "voicestudio.api_key",
-    "research.opensubtitles_api_key", "research.tmdb_api_key",
+    "research.opensubtitles_api_key", "research.tmdb_api_key", "marcarr.api_key",
+    "marcarr.register_key",
 }
 SECRET_SENTINEL = "••••••"
 
-# Each service URL and the secret Doblarr sends to it. A changed URL without a
+
+def is_mask(value: Any) -> bool:
+    """A redacted secret coming back: any run of bullets (the settings kit's is shorter)."""
+    return isinstance(value, str) and bool(value) and set(value) == {"•"}
+
+# Each service URL and the secrets Doblarr sends to it. A changed URL without a
 # new secret drops the stored one, so editing a URL cannot send a saved key to
 # another server.
 URL_SECRETS = {
-    "connect.radarr_url": "connect.radarr_api_key",
-    "connect.sonarr_url": "connect.sonarr_api_key",
-    "connect.plex_url": "connect.plex_token",
-    "voicestudio.base_url": "voicestudio.api_key",
+    "connect.radarr_url": ("connect.radarr_api_key",),
+    "connect.sonarr_url": ("connect.sonarr_api_key",),
+    "connect.plex_url": ("connect.plex_token",),
+    "voicestudio.base_url": ("voicestudio.api_key",),
+    "marcarr.url": ("marcarr.api_key", "marcarr.register_key"),
 }
 
 # Environment variables that override the matching YAML value when set
@@ -53,6 +60,8 @@ ENV_OVERRIDES = {
     "DOBLARR_SONARR_API_KEY": ("connect", "sonarr_api_key"),
     "DOBLARR_PLEX_TOKEN": ("connect", "plex_token"),
     "DOBLARR_VOICESTUDIO_API_KEY": ("voicestudio", "api_key"),
+    "DOBLARR_MARCARR_API_KEY": ("marcarr", "api_key"),
+    "DOBLARR_MARCARR_REGISTER_KEY": ("marcarr", "register_key"),
 }
 
 
@@ -122,7 +131,7 @@ def _strip_sentinels(d: Any) -> Any:
         return d
     out = {}
     for k, v in d.items():
-        if v == SECRET_SENTINEL:
+        if is_mask(v):
             continue
         if isinstance(v, dict):
             v = _strip_sentinels(v)
@@ -133,7 +142,7 @@ def _strip_sentinels(d: Any) -> Any:
 # Settings a queued job or a saved title plan may never change: where files are
 # written, which servers are called, and the secrets sent to them. Only Settings
 # can. Checked where overrides arrive (JobStore.add, the title plan route).
-PROTECTED_OVERRIDES = ("paths.", "connect.", "web.", "speech.",
+PROTECTED_OVERRIDES = ("paths.", "connect.", "web.", "speech.", "marcarr.",
                        "research.opensubtitles_api_key", "research.tmdb_api_key",
                        "voicebox.base_url", "voicestudio.base_url", "voicestudio.api_key",
                        "translate.endpoint", "knowledge.pack_distribution_url")
@@ -171,17 +180,19 @@ def _dotted(data: dict, dotted: str) -> Any:
 def _drop_secrets_for_moved_urls(current: dict, changes: dict) -> dict:
     """Blank the secret of every service whose URL `changes` moves elsewhere."""
     out = copy.deepcopy(changes)
-    for url_key, secret_key in URL_SECRETS.items():
+    for url_key, secret_keys in URL_SECRETS.items():
         new_url = _dotted(changes, url_key)
         if new_url is None or new_url == _dotted(current, url_key):
             continue
-        if _dotted(changes, secret_key) not in (None, SECRET_SENTINEL):
-            continue        # a new secret arrived with the new URL
-        section, key = secret_key.split(".")
-        out.setdefault(section, {})[key] = ""
-        if _dotted(current, secret_key):
-            log.warning("config: %s changed, so the saved %s was cleared; enter it again",
-                        url_key, secret_key)
+        for secret_key in secret_keys:
+            sent = _dotted(changes, secret_key)
+            if sent is not None and not is_mask(sent):
+                continue        # a new secret arrived with the new URL
+            section, key = secret_key.split(".")
+            out.setdefault(section, {})[key] = ""
+            if _dotted(current, secret_key):
+                log.warning("config: %s changed, so the saved %s was cleared; enter it again",
+                            url_key, secret_key)
     return out
 
 
@@ -268,9 +279,12 @@ class Config:
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> Config:
-        """Load config.yaml if present, else fall back to defaults."""
+        """Load config.yaml if present, else fall back to defaults.
+
+        Without a path: $DOBLARR_CONFIG (the standalone launchers set it to the
+        config folder next to them), else config.yaml in the current directory."""
         data = copy.deepcopy(DEFAULTS)
-        candidate = Path(path) if path else Path("config.yaml")
+        candidate = Path(path or os.environ.get("DOBLARR_CONFIG") or "config.yaml")
         if candidate.exists():
             data = _deep_merge(data, load_user_data(candidate))
         _apply_env_overrides(data)

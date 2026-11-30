@@ -211,7 +211,7 @@ def live_memory() -> list[dict]:
 
 CUDA_INSTALL_HINT = (
     "install a CUDA build of PyTorch from pytorch.org (for example "
-    "`pip install torch --index-url https://download.pytorch.org/whl/cu128`), "
+    "`pip install torch --index-url https://download.pytorch.org/whl/cu129`), "
     "or set the device back to auto")
 
 DEVICE_KINDS = ("cpu", "cuda", "mps")

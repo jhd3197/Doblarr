@@ -69,13 +69,13 @@ test('review edits one line, validates timing, and queues only the change', asyn
 });
 
 test('generation settings validate dictionaries before saving', async ({ page }) => {
-  await page.goto('/settings/translate');
+  await page.goto('/settings?section=translate');
   await page.getByLabel('Names and terminology').fill('not JSON');
   await page.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.locator('#saveStatus')).toContainText('enter a JSON object');
+  await expect(page.locator('#saveError')).toContainText('enter a JSON object');
   await page.getByLabel('Names and terminology').fill('{"Sora":"Sora"}');
   await page.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.locator('#saveStatus')).toHaveText('Saved ✓');
+  await expect(page.locator('.msk-save')).toContainText('All changes saved');
   await page.reload();
   await expect(page.getByLabel('Names and terminology')).toHaveValue(/Sora/);
 });

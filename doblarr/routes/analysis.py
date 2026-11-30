@@ -932,9 +932,12 @@ def build_router(config, store) -> APIRouter:
                 {**c, "name": names.get(c["character_id"], c["character_id"])}
                 for c in row.get("candidates") or []]})
         faces_data = data.get("faces") or {}
+        source = (data.get("shots") or {}).get("marcarr") or {}
         return {"analysed": True, "capability": status, "identity": ident,
                 "shots": len((data.get("shots") or {}).get("shots") or []),
                 "shot_method": (data.get("shots") or {}).get("method"),
+                # why Marcarr was not used for shots or scenes, when it was asked
+                "shot_note": source.get("reason") or source.get("scenes") or "",
                 "frames": faces_data.get("sampled"), "backend": faces_data.get("backend"),
                 "tracks": tracks_out, "scenes": data.get("scenes") or [],
                 "associations": associations, "timings": data.get("timings") or {}}
