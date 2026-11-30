@@ -103,6 +103,14 @@ def _apply_env_overrides(data: dict) -> None:
             data.setdefault(section, {})[key] = value
 
 
+def _apply_data_dir(data: dict, user: dict) -> None:
+    """$DOBLARR_DATA_DIR (the standalone launchers set it to a folder next to
+    them) is the work folder, unless the config file names one itself."""
+    root = os.environ.get("DOBLARR_DATA_DIR")
+    if root and not (user.get("paths") or {}).get("work_dir"):
+        data.setdefault("paths", {})["work_dir"] = root
+
+
 def _deep_merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for key, value in override.items():
@@ -269,6 +277,7 @@ class Config:
             merged_user = _deep_merge(load_user_data(self._path), clean)
             data = _deep_merge(DEFAULTS, merged_user)
             _apply_env_overrides(data)
+            _apply_data_dir(data, merged_user)
             _migrate_legacy_locale(data)
             added = [p for p in config_problems(data) if p not in config_problems(self._data)]
             if added:
@@ -285,9 +294,10 @@ class Config:
         config folder next to them), else config.yaml in the current directory."""
         data = copy.deepcopy(DEFAULTS)
         candidate = Path(path or os.environ.get("DOBLARR_CONFIG") or "config.yaml")
-        if candidate.exists():
-            data = _deep_merge(data, load_user_data(candidate))
+        user = load_user_data(candidate)
+        data = _deep_merge(data, user)
         _apply_env_overrides(data)
+        _apply_data_dir(data, user)
         _migrate_legacy_locale(data)
         validate_config(data)
         return cls(data, path=candidate)
