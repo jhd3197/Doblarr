@@ -37,6 +37,11 @@ SECRET_KEYS = {
 }
 SECRET_SENTINEL = "••••••"
 
+
+def is_mask(value: Any) -> bool:
+    """A redacted secret coming back: any run of bullets (the settings kit's is shorter)."""
+    return isinstance(value, str) and bool(value) and set(value) == {"•"}
+
 # Each service URL and the secrets Doblarr sends to it. A changed URL without a
 # new secret drops the stored one, so editing a URL cannot send a saved key to
 # another server.
@@ -126,7 +131,7 @@ def _strip_sentinels(d: Any) -> Any:
         return d
     out = {}
     for k, v in d.items():
-        if v == SECRET_SENTINEL:
+        if is_mask(v):
             continue
         if isinstance(v, dict):
             v = _strip_sentinels(v)
@@ -180,7 +185,8 @@ def _drop_secrets_for_moved_urls(current: dict, changes: dict) -> dict:
         if new_url is None or new_url == _dotted(current, url_key):
             continue
         for secret_key in secret_keys:
-            if _dotted(changes, secret_key) not in (None, SECRET_SENTINEL):
+            sent = _dotted(changes, secret_key)
+            if sent is not None and not is_mask(sent):
                 continue        # a new secret arrived with the new URL
             section, key = secret_key.split(".")
             out.setdefault(section, {})[key] = ""

@@ -4,8 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from .. import connection_test, hardware, treatments, updates
 from .. import delivery as export_delivery
-from .. import hardware, treatments
 from ..config import Config
 from ..errors import DoblarrError
 from ..library_service import LibraryService
@@ -65,5 +65,17 @@ def build_router(config: Config, library: LibraryService,
         registrar.start()      # registers again when Marcarr's URL, key or needs changed
         return {"ok": True, "saved_to": str(config.path),
                 "config": config.as_dict(redact_secrets=True)}
+
+    @api.post("/api/config/test/{service}")
+    def test_service(service: str, body: dict[str, Any]):
+        """Try a service at `url` with the draft secret, without saving either.
+        A missing or masked secret stands for the saved one; "" tests without."""
+        return connection_test.check(config, service, body)
+
+    @api.get("/api/updates")
+    def get_updates():
+        """The running version against the latest release (cached; "unknown" when
+        GitHub cannot be asked). Called when Settings > About asks, not on its own."""
+        return updates.update_status()
 
     return api
