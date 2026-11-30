@@ -79,7 +79,10 @@ jobs:
       dev_branch: ${{ github.event_name == 'workflow_dispatch' && inputs.simulate_dev_push && github.ref_name || 'dev' }}
       dev_docker_only: true     # the default, spelled out
       # head_ref on a pull request: ref_name there is "123/merge".
-      asset_branch: ${{ github.head_ref || github.ref_name }}
+      # prN on a pull request: asset names end up in the Windows paths, and
+      # ISCC cannot read a file whose path reaches MAX_PATH (260). Manual runs
+      # keep the branch name.
+      asset_branch: ${{ github.event_name == 'pull_request' && format('pr{0}', github.event.pull_request.number) || github.head_ref || github.ref_name }}
       health_path: /api/health
       # package.json is at the repo root and the script is build:ui; Vite writes ui/dist.
       ui_path: ui

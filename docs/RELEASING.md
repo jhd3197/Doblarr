@@ -105,7 +105,8 @@ release, and the two cannot fight over `dev`.
 - The new pipeline reads the version from this file. `<next>` in `<next>.devN`
   is the version without its `.devN`; a final `X.Y.Z` gets its patch bumped
   instead. A plain `0.1.19` on `dev` would therefore give `0.1.20.devN` and skip
-  a version. Dry-run assets are named `Doblarr.<branch>.0.1.19.dev0.*`.
+  a version. Dry-run assets are named `Doblarr.<branch>.0.1.19.dev0.*`
+  (`Doblarr.pr<number>.0.1.19.dev0.*` on a pull request, see below).
 - `release.yml` is not affected. It takes the version from the git tags and
   falls back to this file only when there is no stable tag at all. It writes the
   version it picked into the file in the runner's workspace and never commits
@@ -134,6 +135,18 @@ release, and the two cannot fight over `dev`.
   rejects any path with a `.` or `..` segment (`Relative pathing '.' and '..' is
   not allowed`). An explicit value is used as given, so only the root lockfile
   is passed. Drop it once the reusable workflow normalizes those paths.
+- `asset_branch` is `pr<number>` on pull requests, the branch name on manual
+  runs. Inno Setup (ISCC) cannot read a file whose full path reaches Windows'
+  MAX_PATH (260 characters), and the reusable workflow compiles the installer
+  straight from `dist-win\Doblarr.<branch>.<version>.win-x64`. With
+  `feat-release-pipeline-v0.3.3` and `0.1.19.dev0` the deepest file in the
+  bundled Python came to exactly 260 and ISCC failed with `The system cannot
+  find the path specified`; the portable zip was fine. `pr55` brings the same
+  file to 236. A manual run from a long branch name with a `.devN` version can
+  still trip this. That file is 232 characters plus the branch name with
+  `0.1.19.dev0`, and 251 is the longest that has compiled, so keep the branch
+  name to 19 characters or fewer until the reusable workflow stages the tree
+  under a short path before compiling. Then this can go back to the branch name.
 - `DOBLARR_CONFIG`: when no `-c` is given, Doblarr reads and writes its config at
   `$DOBLARR_CONFIG`, else `config.yaml` in the current directory. This stays. It
   is what makes the packaged launchers work: they set it to `config/config.yaml`
