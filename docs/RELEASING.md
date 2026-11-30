@@ -30,11 +30,11 @@ releases are grouped too. Label pull requests accordingly:
 ## The standalone pipeline (dry run only)
 
 `release-standalone.yml` is a thin caller of Marcarr's reusable Sonarr-style
-release workflow, pinned to the Marcarr tag `v0.3.3`
-(`jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.3`). How that
+release workflow, pinned to the Marcarr tag `v0.3.4`
+(`jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.4`). How that
 pipeline works, what each platform needs, how assets are named and what every
 input means is in
-[Marcarr's RELEASING.md at that tag](https://github.com/jhd3197/marcarr/blob/v0.3.3/docs/RELEASING.md).
+[Marcarr's RELEASING.md at that tag](https://github.com/jhd3197/marcarr/blob/v0.3.4/docs/RELEASING.md).
 
 Doblarr keeps no copy of the pipeline's scripts. Every job checks out Marcarr at
 the tag's commit next to the Doblarr checkout and runs the build, smoke-test and
@@ -85,10 +85,15 @@ cannot push anything:
 - `dry_run: true` is hardcoded, not an expression. In the reusable workflow a
   dry run never sets `publish` or `publish_dev`; the image build runs with
   `push: false` and the registry login step is skipped.
-- `publish_dev_images` is true only on a push to `dev` or a manual run with
-  **simulate_dev_push**. It selects the dev-image path; with `dry_run` true it
-  does not publish. On pull requests and plain manual runs it is false, so those
-  stay the full matrix, also when a manual run is started from `dev`.
+- `publish_dev_images` is true only on a push to `dev`. It selects the
+  dev-image path; with `dry_run` true it does not publish. On pull requests and
+  manual runs it is false, so those stay the full matrix, also when a manual run
+  is started from `dev`.
+- A manual run with **simulate_dev_push** passes the reusable workflow's own
+  `simulate_dev_push` input (new in v0.3.4), which takes the dev-image path on
+  the branch the run was started from. It is dry-run only: the reusable workflow
+  fails at once if `dry_run` is not true. Before v0.3.4 the caller got the same
+  effect by pointing `dev_branch` at the current branch; that is gone.
 - There is no tag trigger and no `main` trigger, so no release can start here.
 
 So `release.yml` is still the only workflow that writes to GHCR or creates a
@@ -105,8 +110,8 @@ release, and the two cannot fight over `dev`.
 - The new pipeline reads the version from this file. `<next>` in `<next>.devN`
   is the version without its `.devN`; a final `X.Y.Z` gets its patch bumped
   instead. A plain `0.1.19` on `dev` would therefore give `0.1.20.devN` and skip
-  a version. Dry-run assets are named `Doblarr.<branch>.0.1.19.dev0.*`
-  (`Doblarr.pr<number>.0.1.19.dev0.*` on a pull request, see below).
+  a version. Dry-run assets are named `Doblarr.<branch>.0.1.19.dev0.*`, with
+  `/` in a branch name written as `-`.
 - `release.yml` is not affected. It takes the version from the git tags and
   falls back to this file only when there is no stable tag at all. It writes the
   version it picked into the file in the runner's workspace and never commits
@@ -128,25 +133,8 @@ release, and the two cannot fight over `dev`.
   `ui_build_command: npm ci --no-audit --no-fund && npm run build:ui`, so the UI
   is built from the real `package.json` at the repo root, the same way the
   Dockerfile does it. Vite writes `ui/dist`.
-- `npm_cache_dependency_path: package-lock.json`: the npm cache path is passed
-  explicitly. Left empty, the reusable workflow detects it as
-  `${project_dir}/${ui_package_dir}/package-lock.json`, which with
-  `ui_package_dir: "."` is `././package-lock.json`, and `actions/setup-node`
-  rejects any path with a `.` or `..` segment (`Relative pathing '.' and '..' is
-  not allowed`). An explicit value is used as given, so only the root lockfile
-  is passed. Drop it once the reusable workflow normalizes those paths.
-- `asset_branch` is `pr<number>` on pull requests, the branch name on manual
-  runs. Inno Setup (ISCC) cannot read a file whose full path reaches Windows'
-  MAX_PATH (260 characters), and the reusable workflow compiles the installer
-  straight from `dist-win\Doblarr.<branch>.<version>.win-x64`. With
-  `feat-release-pipeline-v0.3.3` and `0.1.19.dev0` the deepest file in the
-  bundled Python came to exactly 260 and ISCC failed with `The system cannot
-  find the path specified`; the portable zip was fine. `pr55` brings the same
-  file to 236. A manual run from a long branch name with a `.devN` version can
-  still trip this. That file is 232 characters plus the branch name with
-  `0.1.19.dev0`, and 251 is the longest that has compiled, so keep the branch
-  name to 19 characters or fewer until the reusable workflow stages the tree
-  under a short path before compiling. Then this can go back to the branch name.
+- `asset_branch` is the branch name (the pull request's head branch on a pull
+  request, where `ref_name` would be `123/merge`).
 - `DOBLARR_CONFIG`: when no `-c` is given, Doblarr reads and writes its config at
   `$DOBLARR_CONFIG`, else `config.yaml` in the current directory. This stays. It
   is what makes the packaged launchers work: they set it to `config/config.yaml`
@@ -155,11 +143,25 @@ release, and the two cannot fight over `dev`.
   It first went in because the Windows smoke test used to start the server
   without a working directory; since v0.3.3 the smoke tests run from the
   extracted app folder, but the launcher behavior is wanted either way.
-- `DOBLARR_DATA_DIR`, which the launchers and smoke tests also set
-  (`data_dir_env` default), is not read by Doblarr: the job store and the work
-  folder still follow the config and the current directory. The smoke tests do
-  not require it.
+- `DOBLARR_DATA_DIR`: the work folder (`paths.work_dir`: the job database,
+  logs, caches and models) goes there unless the config file names one itself.
+  The launchers set it to `config/data` next to themselves, so an unpacked
+  Doblarr no longer writes `./work` into whatever folder it was started from.
+  Since v0.3.4 the smoke tests fail unless the app creates that folder
+  (`data_dir_env`, default `DOBLARR_DATA_DIR`), so this is required, not
+  optional. Docker and a checkout do not set it and are unchanged.
+  `paths.output_dir` is not affected: it still defaults to `./output`.
+  `/api/health` does not report a `data_dir`, so the smoke tests' second check
+  (a reported folder must match) does not apply.
 - `.github/release.yml` and the label reminder in the pull request template.
+
+Three workarounds for v0.3.3 are gone with v0.3.4, which fixed them upstream:
+
+| Was | Why it is gone |
+| --- | --- |
+| `npm_cache_dependency_path: package-lock.json` | Joined paths are normalized, so `ui_package_dir: "."` no longer gives `././package-lock.json`, which `actions/setup-node` rejected. The lockfile is detected again. |
+| `asset_branch: pr<number>` on pull requests | The Windows installer is compiled from a short staging folder (`C:\b`) and renamed afterwards, so a long branch name with a `.devN` version no longer pushes Inno Setup past MAX_PATH (260). |
+| `publish_dev_images` and `dev_branch` expressions for **simulate_dev_push** | The reusable workflow has a `simulate_dev_push` input. |
 
 The musl legs compile scikit-learn, which has no musllinux wheels. The pipeline
 handles that itself (upstream ninja instead of Alpine's); `build_jobs: "4"` only
