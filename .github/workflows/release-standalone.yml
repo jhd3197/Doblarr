@@ -1,0 +1,61 @@
+name: Standalone release (dry run)
+
+# Marcarr's reusable Sonarr-style release pipeline, as a dry run only: it builds
+# and smoke-tests the standalone downloads (Windows zip + installer, Linux gnu
+# and musl, macOS tar + .app) and uploads them as workflow artifacts. It cannot
+# publish: dry_run is hardcoded, so no tag, GitHub release, GHCR image or PyPI
+# upload comes from here. release.yml ("Release") still owns every real publish
+# until the cutover described in docs/RELEASING.md.
+#
+# No push or tag trigger, on purpose. workflow_dispatch only works once this
+# file is on the default branch, so until then a pull request that touches the
+# pipeline's own files is how the matrix is proven. Other pull requests do not
+# run it (about 20 minutes on eight runners).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/release-standalone.yml'
+      - '.github/release.yml'
+      - 'ui/package.json'
+      - 'ui/package-lock.json'
+      - 'docs/RELEASING.md'
+
+# The reusable workflow declares these on its publishing jobs, and a called
+# workflow may not ask for more than its caller grants. A dry run skips those jobs.
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    # Pinned to a Marcarr dev commit until Marcarr 0.3.3 is tagged. The pipeline
+    # scripts come from this same commit; pipeline_ref is omitted so it cannot drift.
+    uses: jhd3197/marcarr/.github/workflows/release-reusable.yml@3e1148581f0f06c53ace6d9cec7fc7e21d8f866a
+    permissions:
+      contents: write
+      packages: write
+    with:
+      app_name: Doblarr
+      package_name: doblarr
+      python_module: doblarr
+      version_path: doblarr/__init__.py
+      extras: ""                # Doblarr has no `all` extra; the plain wheel is installed
+      image_name: doblarr
+      image_title: Doblarr
+      image_description: "AI dubbing for your media library"
+      publish_pypi: false       # Doblarr does not publish to PyPI
+      publish_ghcr: true        # has no effect while dry_run is true
+      publish_dev_images: true  # today's dev / <next>.devN tags; no effect while dry_run is true
+      dev_branch: dev
+      dry_run: true             # hardcoded: this workflow must not publish (docs/RELEASING.md)
+      # head_ref on a pull request: ref_name there is "123/merge".
+      asset_branch: ${{ github.head_ref || github.ref_name }}
+      health_path: /api/health
+      # ui/package.json is a shim: its build script runs the root `npm run build:ui`.
+      ui_path: ui
+      ui_dir: doblarr/ui        # the default, spelled out: the server and package-data expect it
+      platforms: all
+      build_jobs: "4"           # the musl legs compile scikit-learn (no musllinux wheels)
+      default_port: "6363"
+      smoke_imports: doblarr.server

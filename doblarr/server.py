@@ -50,12 +50,20 @@ from .services import Services
 from .store import Database
 
 log = logging.getLogger("doblarr.server")
-# The web UI is the React build (ui/, `npm run build:ui`). An installed
-# package carries it as doblarr/web; a checkout serves ui/dist.
+
+
+def _web_dir(package: Path) -> Path:
+    """The React build (ui/, `npm run build:ui`). An installed package carries it
+    as doblarr/web (setup.py) or doblarr/ui (the standalone release pipeline,
+    docs/RELEASING.md); a checkout serves ui/dist."""
+    for name in ("web", "ui"):
+        if (package / name).is_dir():
+            return package / name
+    return package.parent / "ui" / "dist"
+
+
 # DOBLARR_UI_DIR points at another build (the browser tests use it).
-WEB_DIR = Path(__file__).resolve().parent / "web"
-if not WEB_DIR.is_dir():
-    WEB_DIR = Path(__file__).resolve().parent.parent / "ui" / "dist"
+WEB_DIR = _web_dir(Path(__file__).resolve().parent)
 if os.environ.get("DOBLARR_UI_DIR"):
     WEB_DIR = Path(os.environ["DOBLARR_UI_DIR"])
 SHUTDOWN_TIMEOUT = 5.0  # seconds to wait for worker/scheduler threads

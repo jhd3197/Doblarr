@@ -81,3 +81,14 @@ def test_a_closed_choice_refuses_values_outside_it(tmp_path, key, value):
     cfg = Config.load(tmp_path / "config.yaml")
     with pytest.raises(InvalidSettings, match=f"{key}.{next(iter(value))}"):
         cfg.apply_and_save({key: value})
+
+
+def test_the_config_path_comes_from_the_environment_unless_one_is_given(tmp_path, monkeypatch):
+    # The standalone launchers set DOBLARR_CONFIG to a folder that may not exist yet.
+    env_path = tmp_path / "config" / "config.yaml"
+    monkeypatch.setenv("DOBLARR_CONFIG", str(env_path))
+    cfg = Config.load()
+    assert cfg.path == env_path
+    cfg.apply_and_save({"dub": {"dry_run": False}})
+    assert env_path.is_file()
+    assert Config.load(tmp_path / "other.yaml").path == tmp_path / "other.yaml"

@@ -295,7 +295,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="doblarr", description="AI dubbing for your library")
     p.add_argument("--version", action="version", version=f"doblarr {__version__}")
     p.add_argument("-v", "--verbose", action="store_true")
-    p.add_argument("-c", "--config", default=None, help="path to config.yaml")
+    p.add_argument("-c", "--config", default=None,
+                   help="path to config.yaml (default: $DOBLARR_CONFIG, else ./config.yaml)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="check the speech service is reachable")
