@@ -205,6 +205,10 @@ test('a dictionary must be an object of text and a list setting a list of object
   assert.match(send('treatments', 'scenes', '{"start": 1}').error, /Scene rules: enter a JSON list of objects/);
   assert.deepEqual(send('treatments', 'scenes', '[{"start": 1, "end": 2, "preset": "phone"}]').payload,
     { treatments: { scenes: [{ start: 1, end: 2, preset: 'phone' }] } });
+  // An emptied box is the empty dictionary or list, not a mistake.
+  const full = { translate: { glossary: { Sora: 'Sora' } }, treatments: { scenes: [{ start: 1 }] } };
+  assert.deepEqual(settingsPayload(full, { ...full, translate: { glossary: ' ' } }).payload, { translate: { glossary: {} } });
+  assert.deepEqual(settingsPayload(full, { ...full, treatments: { scenes: '' } }).payload, { treatments: { scenes: [] } });
 });
 
 test('Marcarr modules become status rows with a short reason', () => {
@@ -230,29 +234,40 @@ test('Marcarr modules become status rows with a short reason', () => {
   ]);
 });
 
-test('a URL test sends the draft address and the draft secret as it stands', () => {
-  const draft = {
-    connect: { radarr_url: ' http://radarr.test:7878 ', radarr_api_key: '••••••',
-      sonarr_url: 'http://sonarr.test:8989', sonarr_api_key: '', plex_url: 'http://plex.test:32400', plex_token: 'typed' },
+test('a URL test sends the draft address, and the secret by the kit rule', () => {
+  const saved = {
+    connect: { radarr_url: 'http://radarr.test:7878', radarr_api_key: '••••••',
+      sonarr_url: 'http://sonarr.test:8989', sonarr_api_key: '••••••', plex_url: 'http://plex.test:32400', plex_token: '••••••' },
     voicebox: { base_url: 'http://voicebox.test:17493' },
     voicestudio: { base_url: 'http://studio.test:8000', api_key: null },
     marcarr: { url: 'http://marcarr.test:7470', api_key: '••••••', register_key: 'other' },
   };
-  // The mask stands for the stored key, which the server fills in.
-  assert.deepEqual(connectionTest('connect.radarr_url', draft),
-    { service: 'radarr', body: { url: 'http://radarr.test:7878', api_key: '••••••' } });
-  // A cleared key is tested as empty, a typed one as typed.
-  assert.deepEqual(connectionTest('connect.sonarr_url', draft),
-    { service: 'sonarr', body: { url: 'http://sonarr.test:8989', api_key: '' } });
-  assert.deepEqual(connectionTest('connect.plex_url', draft),
-    { service: 'plex', body: { url: 'http://plex.test:32400', token: 'typed' } });
-  assert.deepEqual(connectionTest('voicebox.base_url', draft),
+  const draft = structuredClone(saved);
+  const sent = key => { const t = connectionTest(key, draft, saved); return [t.service, t.body]; };
+  // The mask stands for the stored key, which the server fills in: the browser never has it.
+  draft.connect.radarr_url = ' http://radarr.test:7878 ';  // spaces around the saved address are not a new one
+  assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),
+    { service: 'radarr', body: { url: 'http://radarr.test:7878', api_key: '••••••' }, relatedKey: '••••••', heldBack: false });
+  // A new address never gets the stored key: the mask goes as an empty secret.
+  draft.connect.radarr_url = 'http://elsewhere.test:7878';
+  assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),
+    { service: 'radarr', body: { url: 'http://elsewhere.test:7878', api_key: '' }, relatedKey: '••••••', heldBack: true });
+  draft.marcarr.url = 'http://marcarr.test:7470/';
+  assert.deepEqual(sent('marcarr.url'), ['marcarr', { url: 'http://marcarr.test:7470/', api_key: '' }]);
+  // A typed key goes as typed, to any address, and nothing is held back.
+  draft.connect.radarr_api_key = 'typed';
+  assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),
+    { service: 'radarr', body: { url: 'http://elsewhere.test:7878', api_key: 'typed' }, relatedKey: 'typed', heldBack: false });
+  // A cleared key is tested as empty: the stored one is not put back.
+  draft.connect.sonarr_api_key = '';
+  assert.deepEqual(connectionTest('connect.sonarr_url', draft, saved),
+    { service: 'sonarr', body: { url: 'http://sonarr.test:8989', api_key: '' }, relatedKey: '', heldBack: false });
+  assert.deepEqual(sent('connect.plex_url'), ['plex', { url: 'http://plex.test:32400', token: '••••••' }]);
+  // No secret at all, and one that was never set.
+  assert.deepEqual(connectionTest('voicebox.base_url', draft, saved),
     { service: 'voicebox', body: { url: 'http://voicebox.test:17493' } });
-  assert.deepEqual(connectionTest('voicestudio.base_url', draft),
-    { service: 'voicestudio', body: { url: 'http://studio.test:8000', api_key: '' } });
-  assert.deepEqual(connectionTest('marcarr.url', draft),
-    { service: 'marcarr', body: { url: 'http://marcarr.test:7470', api_key: '••••••' } });
-  assert.equal(connectionTest('translate.endpoint', draft), null);
+  assert.deepEqual(sent('voicestudio.base_url'), ['voicestudio', { url: 'http://studio.test:8000', api_key: '' }]);
+  assert.equal(connectionTest('translate.endpoint', draft, saved), null);
   // Every URL field has a test.
-  assert.deepEqual(Object.values(FIELD_BY_KEY).filter(f => f.t === 'url' && !connectionTest(f.k, draft)), []);
+  assert.deepEqual(Object.values(FIELD_BY_KEY).filter(f => f.t === 'url' && !connectionTest(f.k, draft, saved)), []);
 });
