@@ -10,6 +10,8 @@ const SECTIONS = ['General', 'Access', 'Marcarr', 'Connections', 'Plex labels', 
 const nav = page => page.getByRole('navigation', { name: 'Settings' });
 const bar = page => page.locator('.msk-save');
 const save = page => page.getByRole('button', { name: 'Save changes' });
+// The kit's own themed dialog (leave prompt, confirmations), not the app's and not the browser's.
+const kitDialog = page => page.locator('.msk-page .msk-dialog[role="dialog"]');
 
 // The server's own config with `patch` laid over it. A save is answered here
 // (`fail` answers it with an error instead), so no spec changes what the next
@@ -138,19 +140,67 @@ test('Clear on a secret sends an empty value, and Discard undoes it', async ({ p
   await expect(radarr.getByRole('button', { name: 'Clear' })).toHaveCount(0);
 });
 
+test('Cancel closes an opened secret editor and puts the stored secret back', async ({ page }) => {
+  const posted = await mockConfig(page, {
+    connect: { radarr_url: 'http://radarr.test:7878', radarr_api_key: '••••••', sonarr_api_key: '' },
+  });
+  await page.goto('/settings?section=connections');
+  const radarr = page.locator('.msk-field').filter({ hasText: 'Radarr API key' });
+  const sonarr = page.locator('.msk-field').filter({ hasText: 'Sonarr API key' });
+  await expect(radarr.getByRole('button', { name: 'Cancel' })).toHaveCount(0);  // only on an open editor
+
+  // Opened and left alone: Cancel closes it, and the page was never dirty.
+  await radarr.getByRole('button', { name: 'Change' }).click();
+  await expect(radarr.getByRole('button', { name: 'Clear' })).toBeVisible();  // a stored key can still be cleared from here
+  await radarr.getByRole('button', { name: 'Cancel' }).click();
+  await expect(radarr.locator('input')).toHaveCount(0);
+  await expect(radarr.locator('.msk-mask')).toHaveText(/^•+$/);
+  await expect(bar(page)).toContainText('All changes saved');
+
+  // Typed, then Cancel: the typed key is dropped and the stored one stays.
+  await radarr.getByRole('button', { name: 'Change' }).click();
+  await radarr.locator('input').fill('typed-by-mistake');
+  await expect(bar(page)).toContainText('Unsaved changes');
+  await radarr.getByRole('button', { name: 'Cancel' }).click();
+  await expect(radarr.locator('.msk-mask')).toHaveText(/^•+$/);
+  await expect(bar(page)).toContainText('All changes saved');
+
+  // A secret that was never set: Cancel goes back to "Not set", with nothing to clear.
+  await sonarr.getByRole('button', { name: 'Set' }).click();
+  await expect(sonarr.getByRole('button', { name: 'Clear' })).toHaveCount(0);
+  await sonarr.locator('input').fill('typed-by-mistake');
+  await sonarr.getByRole('button', { name: 'Cancel' }).click();
+  await expect(sonarr).toContainText('Not set');
+  await expect(bar(page)).toContainText('All changes saved');
+  expect(posted).toEqual([]);
+});
+
 test('clearing the API key asks before it leaves the API open', async ({ page }) => {
   const posted = await mockConfig(page, { web: { api_key: '••••••' } });
   await page.goto('/settings?section=access');
   // The typed key sits inside the Access panel, not in a section of its own.
   await expect(page.locator('.msk-main .msk-section')).toHaveCount(1);
   await page.locator('.msk-field').filter({ hasText: 'Paste a key of your own' }).getByRole('button', { name: 'Clear' }).click();
+  let native = 0;
+  page.on('dialog', dialog => { native += 1; return dialog.dismiss(); });
   await save(page).click();
-  await expect(page.locator('#appDialog')).toContainText('Remove the API key?');
-  await page.locator('#appDialog').getByRole('button', { name: 'Cancel' }).click();
+  const dialog = kitDialog(page);
+  await expect(dialog.getByRole('heading', { name: 'Remove the API key?' })).toBeVisible();
+  await expect(dialog).toContainText('anyone who can reach Doblarr can use its API');
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+  await expect(page.locator('#appDialog')).toHaveCount(0);  // the kit's dialog, not the app's
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
   expect(posted).toEqual([]);
   await expect(bar(page)).toContainText('Unsaved changes');
+  // Escape cancels too.
   await save(page).click();
-  await page.locator('#appDialog').getByRole('button', { name: 'Remove key' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(posted).toEqual([]);
+  await save(page).click();
+  await dialog.getByRole('button', { name: 'Remove key' }).click();
+  expect(native).toBe(0);
   await expect(bar(page)).toContainText('All changes saved');
   expect(posted).toEqual([{ web: { api_key: '' } }]);
 });
@@ -188,9 +238,29 @@ test('a URL is tested as drafted: typed address, stored, cleared or typed secret
   await expect(row('Radarr URL').locator('.msk-dot-ok')).toBeVisible();
   expect(sent.at(-1)).toEqual(['radarr', { url: 'http://radarr.test:7878', api_key: '••••••' }]);
 
-  // The draft address and a typed key are tested, and nothing is saved. An edit drops the old answer.
+  // An answer is about the address and the key as they were: a changed key drops it.
+  await secret('Radarr API key').getByRole('button', { name: 'Change' }).click();
+  await expect(row('Radarr URL').locator('.msk-status')).toBeVisible();  // opening the editor changes nothing
+  await secret('Radarr API key').locator('input').fill('another-key');
+  await expect(row('Radarr URL').locator('.msk-status')).toHaveCount(0);
+  await test('Radarr URL').click();
+  await expect(row('Radarr URL').locator('.msk-status')).toBeVisible();
+  expect(sent.at(-1)).toEqual(['radarr', { url: 'http://radarr.test:7878', api_key: 'another-key' }]);
+  await secret('Radarr API key').getByRole('button', { name: 'Cancel' }).click();
+  await expect(row('Radarr URL').locator('.msk-status')).toHaveCount(0);
+
+  // An edited address drops the old answer too. The stored key is never sent to a
+  // new address: the mask goes as an empty secret, and the answer says why.
+  await test('Radarr URL').click();
+  await expect(row('Radarr URL').locator('.msk-status')).toBeVisible();
   await page.getByLabel('Radarr URL').fill('http://radarr.test:9999');
   await expect(row('Radarr URL').locator('.msk-status')).toHaveCount(0);
+  await test('Radarr URL').click();
+  await expect(row('Radarr URL').locator('.msk-status'))
+    .toHaveText('Sonarr refused the key (401). The saved key is not sent to a new address; enter it again');
+  expect(sent.at(-1)).toEqual(['radarr', { url: 'http://radarr.test:9999', api_key: '' }]);
+
+  // The draft address and a typed key are tested, and nothing is saved.
   await secret('Radarr API key').getByRole('button', { name: 'Change' }).click();
   await secret('Radarr API key').locator('input').fill('typed-key');
   await test('Radarr URL').click();
@@ -243,12 +313,24 @@ test('a JSON setting shows its parse error, blocks the save, and can be formatte
   await expect(bar(page)).toContainText('All changes saved');
   await expect(page.locator('.msk-error')).toHaveCount(0);
   expect(posted).toEqual([{ translate: { glossary: { Kaito: 'Kaito', Mina: 'Mina' } } }]);
+
+  // An emptied box is not a mistake: no error, nothing to format, and it saves as the empty dictionary.
+  await box.fill('  ');
+  await expect(row.locator('.msk-field-error')).toHaveCount(0);
+  await expect(box).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(format).toBeDisabled();
+  await save(page).click();
+  await expect(page.locator('.msk-error')).toHaveCount(0);
+  expect(posted.at(-1)).toEqual({ translate: { glossary: {} } });
+  // The help text sits under the box, however short it is.
+  const boxBottom = (await box.boundingBox()).y + (await box.boundingBox()).height;
+  expect((await row.locator('.msk-control > .msk-hint').boundingBox()).y).toBeGreaterThanOrEqual(boxBottom);
 });
 
 test('leaving settings with unsaved changes asks first; sections switch freely', async ({ page }) => {
   await mockConfig(page, { dub: { teaser_minutes: 3 } });
   await page.goto('/dubs');
-  const dialog = page.locator('#appDialog');
+  const dialog = kitDialog(page);
   const teaser = page.getByLabel('Teaser length (minutes)');
 
   // A clean page leaves at once.
@@ -261,7 +343,8 @@ test('leaving settings with unsaved changes asks first; sections switch freely',
 
   // The browser's back button is guarded.
   await page.goBack();
-  await expect(dialog).toContainText('Leave settings?');
+  await expect(dialog.getByRole('heading', { name: 'Leave settings?' })).toBeVisible();
+  await expect(page.locator('#appDialog')).toHaveCount(0);  // the kit's prompt, not the app's dialog
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(page).toHaveURL(/\/settings\?section=general$/);
   await expect(teaser).toHaveValue('8');
@@ -291,37 +374,54 @@ test('leaving settings with unsaved changes asks first; sections switch freely',
   await expect(bar(page)).toContainText('All changes saved');
 });
 
-test('About shows the version, links, the update check and the star prompt', async ({ page }) => {
+test('About is the kit panel: version, update check, data folder, logs, links and the star prompt', async ({ page }) => {
   let answer = { current: '0.1.0', latest: '9.0.0', status: 'available', url: 'https://github.com/jhd3197/Doblarr/releases' };
   let asked = 0;
   await page.route('**/api/updates', route => { asked += 1; return route.fulfill({ json: answer }); });
+  await mockConfig(page, { paths: { work_dir: '/data/harbor/work' }, general: { log_file: null } });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('/settings?section=about');
   const main = page.locator('.msk-main');
-  await expect(main.locator('#aboutVersion')).toHaveText(/^\d+\.\d+\.\d+/);
-  for (const [name, href] of [['GitHub', 'https://github.com/jhd3197/Doblarr'], ['Issues', 'https://github.com/jhd3197/Doblarr/issues'],
-    ['Documentation', 'https://github.com/jhd3197/Doblarr#readme'], ['Releases', 'https://github.com/jhd3197/Doblarr/releases']]) {
-    await expect(main.getByRole('link', { name, exact: true })).toHaveAttribute('href', href);
-  }
-  await expect(main.locator('.msk-field').filter({ hasText: 'Data folder' }).locator('.msk-mono')).not.toBeEmpty();
+  const row = label => main.locator('.msk-field').filter({ has: page.locator('.msk-label', { hasText: new RegExp(`^${label}$`) }) });
+
+  // One section, with the kit's rows in the kit's order, and no card of its own for the star.
+  await expect(main.locator('.msk-section')).toHaveCount(1);
+  await expect(main.getByRole('heading', { name: 'About', exact: true })).toBeVisible();
+  await expect(main.locator('.msk-label')).toHaveText(['Version', 'Updates', 'Data folder', 'Logs', 'Links']);
+  await expect(main.locator('.msk-card')).toHaveCount(0);
   await expect(main.locator('input, select, textarea')).toHaveCount(0);  // nothing to save here
 
+  await expect(row('Version').locator('.msk-mono')).toHaveText(/^\d+\.\d+\.\d+/);
+  await expect(row('Data folder').locator('.msk-mono')).toHaveText('/data/harbor/work');
+  await row('Data folder').getByRole('button', { name: 'Copy path' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('/data/harbor/work');
+  // No log file named: the log is under the data folder.
+  await expect(row('Logs').locator('.msk-mono')).toHaveText('/data/harbor/work/logs/doblarr.log');
+  for (const [name, href] of [['GitHub', 'https://github.com/jhd3197/Doblarr'], ['Issues', 'https://github.com/jhd3197/Doblarr/issues'],
+    ['Documentation', 'https://github.com/jhd3197/Doblarr#readme'], ['Releases', 'https://github.com/jhd3197/Doblarr/releases']]) {
+    await expect(row('Links').getByRole('link', { name, exact: true })).toHaveAttribute('href', href);
+  }
+
   // GitHub is asked only on the button.
-  await expect(main.locator('#updateStatus')).toHaveText('Not checked.');
+  await expect(main.locator('#updateStatus')).toHaveText(/only when you press Check/);
   expect(asked).toBe(0);
-  await main.getByRole('button', { name: 'Check for updates' }).click();
+  await row('Updates').getByRole('button', { name: 'Check', exact: true }).click();
   await expect(main.locator('#updateStatus')).toHaveText(/Doblarr 9\.0\.0 is available/);
-  await expect(main.getByRole('link', { name: 'Release notes' })).toBeVisible();
+  await expect(row('Updates').getByRole('link', { name: 'Release notes' })).toBeVisible();
   answer = { current: '0.1.0', latest: '', status: 'unknown', url: answer.url };
-  await main.getByRole('button', { name: 'Check for updates' }).click();
+  await row('Updates').getByRole('button', { name: 'Check', exact: true }).click();
   await expect(main.locator('#updateStatus')).toHaveText(/Could not find out/);
   await expect(bar(page)).toContainText('All changes saved');
 
   // The star prompt has the sidebar card's words and remembers the click the same way.
-  await expect(main).toContainText("Please don't forget to star the repo. It's free and helps the project go a long way.");
+  await expect(row('Links')).toContainText("Please don't forget to star the repo. It's free and helps the project go a long way.");
   const popup = page.context().waitForEvent('page');
-  await main.locator('[data-star-go]').click();
+  await row('Links').locator('[data-star-go]').click();
   await (await popup).close();
   expect(await page.evaluate(() => localStorage.getItem('doblarr.starNudge.starred'))).toBe('1');
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test('the save bar follows the draft: unsaved, discard, save', async ({ page }) => {
@@ -424,6 +524,9 @@ test('the Marcarr section shows the connection, the registration and a pill per 
   await expect(page.getByLabel('URL', { exact: true })).toHaveValue('http://marcarr.test:7470');
   await expect(page.locator('.msk-field').filter({ hasText: 'API key' }).first().locator('.msk-mask')).toHaveText(/^•+$/);
   await expect(page.locator('.msk-field').filter({ hasText: 'Register key' })).toContainText('Not set');
+  // The register key carries Doblarr's own help text, in the panel's row.
+  await expect(page.locator('.msk-field').filter({ hasText: 'Register key' }))
+    .toContainText('used to tell Marcarr that Doblarr is connected');
   // The toggle sits inside the panel, after the module rows.
   await expect(page.locator('.msk-main .msk-section')).toHaveCount(1);
   await expect(page.locator('.msk-main .msk-field').last().getByRole('switch', { name: 'Use Marcarr for shots and scenes' })).toBeVisible();
@@ -432,6 +535,17 @@ test('the Marcarr section shows the connection, the registration and a pill per 
   await url.getByRole('button', { name: 'Test' }).click();
   await expect(url.locator('.msk-status')).toHaveText('Connected to Marcarr 0.3.3');
   expect(sent).toEqual([['marcarr', { url: 'http://marcarr.test:7470', api_key: '••••••' }]]);
+  // A changed key makes the answer stale; a new address is tested without the stored key.
+  const apiKey = page.locator('.msk-field').filter({ hasText: 'API key' }).first();
+  await apiKey.getByRole('button', { name: 'Change' }).click();
+  await apiKey.locator('input').fill('another-key');
+  await expect(url.locator('.msk-status')).toHaveCount(0);
+  await apiKey.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByLabel('URL', { exact: true }).fill('http://marcarr.test:7999');
+  await url.getByRole('button', { name: 'Test' }).click();
+  await expect(url.locator('.msk-status')).toBeVisible();
+  expect(sent.at(-1)).toEqual(['marcarr', { url: 'http://marcarr.test:7999', api_key: '' }]);
+  await bar(page).getByRole('button', { name: 'Discard' }).click();
 
   const status = page.locator('#marcarrStatus');
   await expect(status).toContainText('Registered with Marcarr.');
@@ -466,6 +580,23 @@ test('a saved listen port asks for a restart, and config keys can be shown', asy
   await page.getByRole('switch', { name: 'Show config keys' }).click();
   await expect(page.locator('.settings-key')).toHaveText(['web.host', 'web.port', 'general.log_file']);
   await expect(page.locator('.msk-label .settings-key')).toHaveCount(3);  // under the label, not in the help text
+  // A field keeps its plain name for assistive tech, with the key shown or not.
+  await expect(page.getByRole('textbox', { name: 'Host', exact: true })).toBeVisible();
+  await expect(page.getByRole('spinbutton', { name: 'Port', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Log file', exact: true })).toBeVisible();
+  await nav(page).getByRole('button', { name: 'Connections' }).click();
+  await expect(page.getByRole('textbox', { name: 'Radarr URL', exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Speech service', exact: true })
+    .or(page.getByRole('group', { name: 'Speech service', exact: true }))).toBeVisible();
+  await page.locator('.msk-field').filter({ hasText: 'Radarr API key' }).getByRole('button', { name: /Change|Set/ }).click();
+  await expect(page.getByLabel('Radarr API key', { exact: true })).toBeFocused();
+  await expect(page.getByRole('switch', { name: 'Refresh Plex after dubbing', exact: true })).toBeVisible();
+  // The Marcarr panel's labels are its own: the keys go under its help texts.
+  await nav(page).getByRole('button', { name: 'Marcarr' }).click();
+  await expect(page.locator('.settings-key')).toHaveText(['marcarr.url', 'marcarr.api_key', 'marcarr.register_key', 'marcarr.use_for_vision']);
+  await nav(page).getByRole('button', { name: 'Translation' }).click();
+  await expect(page.getByRole('textbox', { name: 'Names and terminology', exact: true })).toBeVisible();
+  await nav(page).getByRole('button', { name: 'Advanced' }).click();
   await expect(bar(page)).toContainText('All changes saved');  // a page preference, not a setting
   await page.getByLabel('Port').fill('7000');
   await expect(page.locator('.msk-badge')).toHaveCount(0);
@@ -480,8 +611,17 @@ test('Access says whether a key is set and can make a new one', async ({ page })
   await expect(page.getByRole('heading', { name: 'Access', exact: true })).toBeVisible();
   await expect(page.locator('.msk-main')).toContainText('No admin key yet.');
   await expect(page.locator('.msk-field').filter({ hasText: 'API key' }).last()).toContainText('Not set');
-  page.once('dialog', dialog => dialog.accept());
+  // The kit asks in its own dialog, not the browser's; Cancel makes no key.
+  let native = 0;
+  page.on('dialog', dialog => { native += 1; return dialog.dismiss(); });
   await page.getByRole('button', { name: 'New admin key' }).click();
+  await expect(kitDialog(page).getByRole('heading', { name: 'Make a new admin key?' })).toBeVisible();
+  await kitDialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(kitDialog(page)).toHaveCount(0);
+  expect(posted).toEqual([]);
+  await page.getByRole('button', { name: 'New admin key' }).click();
+  await kitDialog(page).getByRole('button', { name: 'Make new key' }).click();
+  expect(native).toBe(0);
   await expect(page.locator('.msk-main')).toContainText('An admin key is set.');
   expect(posted).toHaveLength(1);
   const key = posted[0].web.api_key;
