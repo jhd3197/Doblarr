@@ -1,10 +1,13 @@
 /* The settings page is drawn by @marcarr/settings-kit (tokens.css, settings.css).
-   Only what places it in Doblarr's frame, and the two things the kit has no
-   field for (a JSON box, a read-only status block), is styled here. */
-.msk-page { padding: 26px 26px 0; background: var(--bg); color: var(--text); }
-.msk-main > .msk-section + .msk-section { margin-top: 28px; }
-.msk-page textarea.msk-input { height: auto; min-height: 96px; padding: 8px 12px; line-height: 1.45; resize: vertical; }
+   Only what places it in Doblarr's frame, and what the kit has no class for
+   (a read-only status block, the config key under a label), is styled here. */
+.msk-page { padding: 26px 26px 0; }
 .settings-desc { margin: 10px 0 2px; }
 .settings-status { flex: 1 1 100%; font-size: 13px; min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
-.settings-key { display: block; font-size: 11px; color: var(--faint); overflow-wrap: anywhere; }
-.settings-error { margin: 0 0 12px; color: var(--bad); font-size: 13px; font-weight: 600; }
+.settings-key { display: block; font-size: 11px; font-weight: 400; color: var(--faint); overflow-wrap: anywhere; }
+.settings-update { font-size: 13px; color: var(--dim); }
+.settings-update[data-state="current"] { color: var(--ok); }
+.settings-update[data-state="available"] { color: var(--warn); font-weight: 600; }
+.settings-star { flex: 1 1 260px; }
+/* A JSON box keeps its help text under it, however short the text is. */
+.msk-textarea-wrap { flex-basis: 100%; }
