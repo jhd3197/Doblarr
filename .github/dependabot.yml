@@ -23,7 +23,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # The GPU image pins CUDA 12 to match the cu128 torch wheels and
+      # The GPU image pins CUDA 12 to match the cu129 torch wheels and
       # ctranslate2 (faster-whisper); a CUDA major bump is a manual move.
       - dependency-name: nvidia/cuda
         update-types: ["version-update:semver-major"]

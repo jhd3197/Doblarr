@@ -3,14 +3,14 @@
 # pyannote on an NVIDIA GPU, use the GPU variant: Dockerfile.gpu, started with
 # docker-compose.gpu.yml (see README "GPU").
 # The web UI (React), built once and copied into the app image.
-FROM node:22-slim AS ui
+FROM node:26-slim AS ui
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY ui ./ui
 RUN npm run build:ui
 
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
