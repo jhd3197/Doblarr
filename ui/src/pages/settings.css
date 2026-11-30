@@ -5,5 +5,3 @@
 .settings-desc { margin: 10px 0 2px; }
 .settings-status { flex: 1 1 100%; font-size: 13px; min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
 .settings-key { display: block; font-size: 11px; font-weight: 400; color: var(--faint); overflow-wrap: anywhere; }
-/* A JSON box keeps its help text under it, however short the text is. */
-.msk-textarea-wrap { flex-basis: 100%; }
