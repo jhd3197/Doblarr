@@ -6,8 +6,6 @@
 FROM node:26-slim AS ui
 WORKDIR /src
 COPY package.json package-lock.json ./
-# TEMPORARY: settings kit 0.1.5 from Marcarr dev 405c848; replace with the settings-kit-v0.1.5 release tarball when it is tagged
-COPY vendor ./vendor
 RUN npm ci --no-audit --no-fund
 COPY ui ./ui
 RUN npm run build:ui
