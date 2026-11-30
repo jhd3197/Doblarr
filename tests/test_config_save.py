@@ -4,7 +4,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from doblarr.config import Config
+from doblarr.config import Config, load_user_data
 from doblarr.errors import InvalidSettings
 from doblarr.server import create_app
 
@@ -92,3 +92,20 @@ def test_the_config_path_comes_from_the_environment_unless_one_is_given(tmp_path
     cfg.apply_and_save({"dub": {"dry_run": False}})
     assert env_path.is_file()
     assert Config.load(tmp_path / "other.yaml").path == tmp_path / "other.yaml"
+
+
+def test_the_work_folder_comes_from_the_environment_unless_the_file_names_it(tmp_path, monkeypatch):
+    # The standalone launchers set DOBLARR_DATA_DIR, and the release smoke tests
+    # fail unless the app puts its data there.
+    monkeypatch.setenv("DOBLARR_DATA_DIR", str(tmp_path / "data"))
+    cfg = Config.load(tmp_path / "config.yaml")
+    assert cfg.work_dir == tmp_path / "data"
+    assert cfg.db_path == tmp_path / "data" / "doblarr.db"
+    cfg.apply_and_save({"dub": {"dry_run": False}})     # another setting does not pin it
+    assert cfg.work_dir == tmp_path / "data"
+    assert "paths" not in load_user_data(tmp_path / "config.yaml")
+    cfg.apply_and_save({"paths": {"work_dir": str(tmp_path / "mine")}})
+    assert cfg.work_dir == tmp_path / "mine"
+    assert Config.load(tmp_path / "config.yaml").work_dir == tmp_path / "mine"
+    monkeypatch.delenv("DOBLARR_DATA_DIR")
+    assert str(Config.load(tmp_path / "none.yaml").work_dir) == "work"
