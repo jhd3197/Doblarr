@@ -25,15 +25,16 @@ The model reads text only: nothing here claims to know how a take sounds.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from .artifacts import digest, read_json
-from .stages.quality import apply_findings
+from .cues import apply_findings
+from .fileio import write_json
 
 log = logging.getLogger("doblarr.decisions")
 
@@ -162,10 +163,7 @@ class Oracle:
     def close(self, release: bool = True) -> None:
         """Save the answer cache and, if asked, free the model's memory."""
         if self._dirty and self.cache_path is not None:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.cache_path.with_suffix(".partial.json")
-            temp.write_text(json.dumps(self._cache, ensure_ascii=False), encoding="utf-8")
-            temp.replace(self.cache_path)
+            write_json(self.cache_path, self._cache, indent=None)
             self._dirty = False
         if release and self._driver is not None and hasattr(self._driver, "unload"):
             try:
@@ -435,7 +433,7 @@ def title_cards(job, oracle: Oracle, config: dict) -> int:
     review can see it. Only short lines in capitals that are not exclaimed or
     asked are ever considered.
     """
-    from .stages.prepare import _event
+    from .stages.prepare import nonverbal_event
 
     if not enabled(config, "title_cards"):
         return 0
@@ -459,7 +457,7 @@ def title_cards(job, oracle: Oracle, config: dict) -> int:
         if verdict is None or not verdict.applied or not seg.end > seg.start >= 0:
             kept.append(seg)
             continue
-        event = _event(seg, text, 0, "whole", text, detected_by=verdict.source)
+        event = nonverbal_event(seg, text, 0, "whole", text, detected_by=verdict.source)
         event.type, event.category, event.speaker = "unknown", "background", None
         event.reason = "an on-screen caption, not dialogue"
         event.checks["decided"] = "caption"
@@ -590,7 +588,7 @@ def sound_tags(job, oracle: Oracle, config: dict) -> int:
     category change: the original text stays, the decision stays
     `unresolved`, and nothing is inserted. Captions are left alone.
     """
-    from .stages.prepare import _event
+    from .stages.prepare import nonverbal_event
 
     if not enabled(config, "sound_tags"):
         return 0
@@ -610,7 +608,7 @@ def sound_tags(job, oracle: Oracle, config: dict) -> int:
         if not applied:
             kept.append(seg)
             continue
-        event = _event(seg, text, 0, "whole", text, detected_by=source)
+        event = nonverbal_event(seg, text, 0, "whole", text, detected_by=source)
         event.type, event.category = kind, category
         event.speaker = seg.speaker if category == "vocal" else None
         event.checks["classified_by"] = source
@@ -643,22 +641,51 @@ def sound_tags(job, oracle: Oracle, config: dict) -> int:
 # -- 6. timing rewrites ------------------------------------------------------------
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
-_NAME = re.compile(r"(?<![.!?¿¡:;]\s)(?<!^)\b([A-ZÁÉÍÓÚÑÜ][\w'’-]+)")
+_WORD = re.compile(r"\b([A-ZÁÉÍÓÚÑÜ][\w'’-]+)")
+# What may sit between a sentence's end and its first word: Spanish opening
+# marks, quotes, dialogue dashes and spaces ("… ¿Quieres", "- ¡Ese").
+_OPENERS = "¿¡\"'“”‘’«»([-–— \t\n"
+_SENTENCE_END = ".!?…:;"
 
 REWRITE_QUESTION = noul("Does the shorter line keep the meaning of the original line, "
                         "with no key fact, name or number lost?")
 
 
+def _fold(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text.casefold())
+                   if unicodedata.category(c) != "Mn")
+
+
+def _names(text: str) -> list[str]:
+    """Capitalised words that are not just the first word of a sentence."""
+    found = []
+    for match in _WORD.finditer(text):
+        before = text[:match.start()].rstrip(_OPENERS)
+        if not before or before[-1] in _SENTENCE_END:
+            continue
+        found.append(match.group(1))
+    return found
+
+
+def _kept(name: str, shorter: str) -> bool:
+    """A name survives with its honorific dropped or its ending changed."""
+    base = _fold(name.split("-")[0].rstrip("'’"))
+    words = re.findall(r"[\w']+", _fold(shorter))
+    if base in words or base in _fold(shorter):
+        return True
+    stem = base[:max(4, len(base) - 3)]
+    return len(base) >= 5 and any(w.startswith(stem) for w in words)
+
+
 def rewrite_rule(original: str, shorter: str) -> str | None:
     """Why a rewrite must be rejected on its words alone, or None."""
-    kept = shorter.casefold()
     for number in _NUMBER.findall(original):
         if number not in shorter:
             return f"dropped the number {number}"
-    for name in _NAME.findall(original.strip()):
+    for name in _names(original.strip()):
         if name.startswith("I'") or name.startswith("I’") or name.upper() == "OK":
             continue  # a capital that is grammar, not a name
-        if name.casefold() not in kept:
+        if not _kept(name, shorter):
             return f"dropped the name {name}"
     return None
 
