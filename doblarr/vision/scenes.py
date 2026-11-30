@@ -43,17 +43,13 @@ def correct(db, revision_id: str, *, add: list[float] | None = None,
 def group(shots: list[dict], lines: list[dict], duration: float,
           manual: dict | None = None) -> list[dict]:
     """Scenes over the timeline. `lines` are ``{cue, start, end}``."""
-    manual = manual or {"add": [], "remove": []}
     spans = sorted((float(line["start"]), float(line["end"])) for line in lines)
     boundaries: dict[float, dict] = {}
     for shot in shots[1:]:
         cut = float(shot["start"])
         if any(a < cut < b for a, b in spans):
             continue                              # a line runs across the cut
-        before = max((b for a, b in spans if b <= cut), default=None)
-        after = min((a for a, b in spans if a >= cut), default=None)
-        gap = ((after if after is not None else duration)
-               - (before if before is not None else 0.0))
+        gap = _gap(spans, cut, duration)
         if gap >= GAP:
             boundaries[round(cut, 2)] = {"reason": f"{gap:.1f}s without dialogue across a cut",
                                          "uncertain": gap < GAP + UNCERTAIN}
@@ -70,7 +66,39 @@ def group(shots: list[dict], lines: list[dict], duration: float,
         if following is not None and not any(t <= a < following for a, _b in spans):
             continue
         collapsed[t] = boundaries[t]
-    boundaries = collapsed
+    return _rows(collapsed, shots, lines, spans, duration, manual)
+
+
+def from_cuts(cuts: list[dict], shots: list[dict], lines: list[dict], duration: float,
+              manual: dict | None = None) -> list[dict]:
+    """Scenes from boundaries found elsewhere (Marcarr's scenes, as ``{n, start}``).
+
+    They were grouped around another set of lines, so they are held to this
+    module's rules: a boundary one of our lines runs across is dropped, and one
+    with little silence around it is uncertain.
+    """
+    spans = sorted((float(line["start"]), float(line["end"])) for line in lines)
+    boundaries: dict[float, dict] = {}
+    for cut in cuts:
+        t = float(cut["start"])
+        if t <= 0 or (duration and t >= duration) or any(a < t < b for a, b in spans):
+            continue
+        boundaries[round(t, 2)] = {"reason": f"Marcarr scene {cut['n']}",
+                                   "uncertain": _gap(spans, t, duration) < GAP + UNCERTAIN}
+    return _rows(boundaries, shots, lines, spans, duration, manual)
+
+
+def _gap(spans: list[tuple[float, float]], cut: float, duration: float) -> float:
+    """Seconds without speech around a cut no line runs across."""
+    before = max((b for a, b in spans if b <= cut), default=None)
+    after = min((a for a, b in spans if a >= cut), default=None)
+    return ((after if after is not None else duration)
+            - (before if before is not None else 0.0))
+
+
+def _rows(boundaries: dict[float, dict], shots: list[dict], lines: list[dict],
+          spans: list[tuple[float, float]], duration: float, manual: dict | None) -> list[dict]:
+    manual = manual or {"add": [], "remove": []}
     for t in manual.get("remove") or []:
         for key in [k for k in boundaries if abs(k - float(t)) < 0.5]:
             boundaries.pop(key)

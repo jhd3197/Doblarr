@@ -76,9 +76,11 @@ class PackManifest(BaseModel):
             raise ValueError("app_versions must look like '>=0.1'")
         try:
             required = tuple(int(p) for p in value[2:].split("."))
-            current = tuple(int(p) for p in __version__.split("."))
         except ValueError:
             raise ValueError("app_versions must look like '>=0.1'") from None
+        # The release segment only: 0.1.19.dev0 and 0.1.19.post1 compare as 0.1.19.
+        release = re.match(r"\d+(?:\.\d+)*", __version__)
+        current = tuple(int(p) for p in release.group().split(".")) if release else ()
         padded = current + (0,) * (len(required) - len(current))
         if padded < required:
             raise ValueError(f"pack requires app {value}; this is {__version__}")
@@ -385,6 +387,7 @@ def _portable_entry(entry: Entry) -> dict:
         "phrase": entry.phrase,
         "sense": entry.sense,
         "usage": entry.usage,
+        "register": entry.register,
         "examples": list(entry.examples),
         "pronunciation": entry.pronunciation,
         "ipa": entry.ipa,

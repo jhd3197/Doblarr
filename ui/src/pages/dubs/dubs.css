@@ -1,0 +1,16 @@
+/* Dubs page (the queue) and the review dialog's extras. The review itself is
+   styled by ui/src/styles/pages/review.css. */
+.dubs-toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; align-items: center; }
+.dubs-worker { margin-left: auto; }
+.dubs-panel { padding: 6px 18px 10px; }
+.dubs-col-track { width: 100px; }
+.dubs-col-progress { width: 130px; }
+.dubs-col-status { width: 140px; }
+.dubs-col-actions { width: 90px; }
+.dubs-title { font-weight: 600; }
+.dubs-tease { font-size: 10.5px; padding: 1px 7px; }
+.dubs-track { font-size: 13px; }
+.dubs-version { font-size: 11px; color: var(--muted); }
+.dubs-pct { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.bar > span.bar-dim { background: var(--color-neutral-600); }
+.review-knowledge { align-self: center; }

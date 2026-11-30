@@ -1,8 +1,16 @@
 <p align="center">
-  <img src="web/logo.png" alt="Doblarr logo" width="160" />
+  <img src="ui/public/logo.png" alt="Doblarr logo" width="160" />
 </p>
 
 <h1 align="center">Doblarr</h1>
+
+<p align="center">
+  <a href="https://youtu.be/6qZMMPa4zk8">
+    <img src="docs/media/doblarr-demo.gif" alt="Doblarr demo: dub your movie library, keep the original audio (click for the full video)" width="800" />
+  </a>
+</p>
+
+<sub>Demo footage: *Tears of Steel* (CC) Blender Foundation | [mango.blender.org](https://mango.blender.org), licensed [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
 <p align="center">
   <a href="https://github.com/jhd3197/Doblarr/pkgs/container/doblarr">
@@ -14,8 +22,8 @@
 
 <p align="center">
   <strong>AI dubbing for your media library.</strong><br/>
-  The missing link in your *arr stack — turn a foreign-language film into an added,
-  translated audio track, voiced by cloned speaker voices.
+  Adds a translated audio track to a film or episode, voiced by clones of the
+  original speakers, next to Radarr, Sonarr and Plex.
 </p>
 
 <p align="center">
@@ -33,55 +41,57 @@ original actors, and muxes it back in as **"AI - ES"** without touching the
 original. Plex/Jellyfin then just show it as another audio option.
 
 Doblarr owns the movie-specific pipeline. **[voicebox](https://github.com/jamiepine/voicebox)**
-(MIT) is the voice-cloning + TTS engine, called over HTTP — not vendored — so the
-two stay decoupled and voicebox upgrades come for free.
+(MIT) is the voice-cloning + TTS engine, a separate service Doblarr calls over HTTP.
 [VoiceStudio](https://github.com/debpalash/VoiceStudio) works the same way: set
 `speech.backend: voicestudio` and Doblarr clones and speaks through its local API
 instead (engines such as OmniVoice, VoxCPM2 and IndexTTS2; translation then needs a
 provider other than `voicebox`).
 
-## What's real today
+## Status
 
-The **app** is live — a real backend + web UI you can run and use:
+Every stage of a dub runs for real: extraction, dialogue separation, transcription
+from subtitles or Whisper, speaker grouping, translation, voice cloning and speech,
+timing, mixing and muxing. Around it are a web UI, a job queue, a review editor and
+an episode studio.
 
-- **Web UI + API** (`doblarr serve`) — serves the interface and a REST API.
-- **Library scan** — reads your **Radarr (movies) + Sonarr (shows)** and classifies
-  every title as **needs-dub / partial / available** by looking at its actual audio
-  tracks vs. your target languages. Shows in the Library page with live counts.
-- **Settings** — edit the config from the UI; saved to `config.yaml` (secrets redacted,
-  never clobbered).
-- **Job queue** — enqueue a dub from the Library; a background worker runs it and the
-  Dubs page + Overview update live.
-
-The worker defaults to **dry-run** (`dub.dry_run: true`), which plans stages without
-producing audio. Real extraction, separation, subtitle transcription, translation,
-speech generation, timing, mixing and muxing are implemented. Set dry-run to false
-when the required local services and dependencies are ready.
+A new install starts in **dry run** (`dub.dry_run: true`): jobs plan their stages and
+produce no audio, so you can check the library scan and settings first. Set it to
+`false` once the services below are running.
 
 For an interrupted first episode with existing audio stems, the explicit
 `scripts/finish_episode.py` runner saves translation batches and individual voice
 clips, then assembles a full-length video. See [episode recovery](docs/episode-recovery.md).
 
+## What you need
+
+- **FFmpeg and ffprobe** on the PATH (included in the Docker images).
+- **A speech service:** [voicebox](https://github.com/jamiepine/voicebox), running on
+  its default port 17493, or VoiceStudio (`speech.backend: voicestudio`).
+- **A translation model:** Claude by default (`translate.provider: claude`, which
+  needs `ANTHROPIC_API_KEY` and is billed per use), any Prompture model including
+  local Ollama ones (`translate.provider: prompture`), or voicebox's local LLM.
+- **For real dubs, the local models:** Demucs separation, WhisperX transcription and
+  speaker grouping (`pip install "doblarr[real]"`, or the GPU Docker image). They run
+  on a CPU, much faster on an NVIDIA GPU. Speaker grouping needs no account; only
+  `transcribe.diarizer: pyannote` needs a HuggingFace token.
+- **Disk space** for the work folder: separated stems and takes for each episode,
+  plus a copy of every saved dub version. `retention.*` and `dub.versions_kept`
+  limit what is kept.
+- Radarr, Sonarr and Plex are optional: they feed the library page; a file can
+  also be dubbed by path.
+
 ## Running it
 
-### Install from PyPI
+### Install
 
-```bash
-pip install doblarr
-python -c "from importlib.resources import files; from pathlib import Path; Path('config.yaml').write_bytes(files('doblarr').joinpath('config.example.yaml').read_bytes())"
-doblarr serve
-```
-
-Run the configuration-copy command in a new directory, then edit `config.yaml`
-before starting the server. The package includes the web UI. Real dubbing also
-requires FFmpeg/ffprobe on PATH, a running Voicebox service, and the optional
-ML dependencies (`pip install "doblarr[real]"`). Install a PyTorch build matching
-your platform/GPU before installing that extra. The default mode is dry-run.
+Use Docker (below) or run from source. The `doblarr` package on PyPI is an early
+0.1.0 build that lacks the web UI and much of what is described here.
 
 ### Run from source
 
 ```bash
 pip install -r requirements.txt          # core + FastAPI/uvicorn
+npm ci && npm run build:ui                # the web UI (Node 22+), into ui/dist
 cp config.example.yaml config.yaml        # set Radarr/Sonarr URLs + API keys
 python -m doblarr serve                    # http://127.0.0.1:6363
 ```
@@ -110,11 +120,17 @@ available on the translator's `last_usage`; Voicebox does not report token usage
 
 ### API authentication
 
-Set `web.api_key` in `config.yaml` to lock the API: every `/api/*` route (except
-`/api/health` and `/api/health/ready`) then requires the `X-Api-Key: <key>` header
-(or `?api_key=<key>`). The web UI prompts for the key once and remembers it. With no
-key configured the API stays open (fine for a trusted home network) and a warning is
-logged at startup.
+Every `/api/*` route (except `/api/health` and `/api/health/ready`) requires the
+`X-Api-Key: <key>` header (or `?api_key=<key>`). On first start `doblarr serve`
+generates a key, saves it as `web.api_key` in `config.yaml` and prints it; the web UI
+asks for it once and remembers it. To run without a key, set
+`web.allow_unauthenticated: true`.
+
+Requests must also be addressed to a name Doblarr expects. IP addresses, `localhost`
+and local names (`nas`, `nas.local`, `.lan`, `.home.arpa`, `.internal`) always work.
+Any other domain, such as a reverse proxy's `dub.example.com`, must be listed in
+`web.allowed_hosts` (or the `DOBLARR_ALLOWED_HOSTS` environment variable, comma
+separated). This stops a web page from reaching the API through DNS rebinding.
 
 Security notes: `config.yaml` holds your *arr/Plex keys in plaintext — protect it with
 filesystem permissions (it's gitignored). Doblarr serves plain HTTP; put it behind a
@@ -130,8 +146,8 @@ is on, the rescan also syncs Plex labels.
 
 Setup in Radarr/Sonarr: **Settings → Connect → Add → Webhook** —
 URL `http://<doblarr-host>:6363/api/webhooks/radarr` (or `.../sonarr`), trigger
-**On Import/On Upgrade**. If you set `web.api_key`, add a header `X-Api-Key: <key>`
-in the webhook settings (no key configured → webhooks are open like the rest of the API).
+**On Import/On Upgrade**, and add a header `X-Api-Key: <key>` with the key from
+`web.api_key`.
 
 ### Persistence & resume
 
@@ -172,8 +188,7 @@ optional ASR mismatches. Loudness normalization and configurable ducking preserv
 background dynamics. Unresolved flags remain visible for human review.
 
 Each run writes stage timings and cache/retry counters to `work/reports`, available
-through `GET /api/jobs/{id}/report`. See [the generation guide](docs/generation-roadmap.md)
-for configuration, benchmark acceptance, and current limitations.
+through `GET /api/jobs/{id}/report`.
 
 ### Shows and narrator voices
 
@@ -215,8 +230,8 @@ movie. Explicit episode character assignments take precedence. Use **Voices** on
 an episode row to rename discovered speakers, choose their roles and voices, and
 set delivery direction. Use **Audition** on that episode to hear the result before
 queueing its full dub. Create/clone additional profiles in Voicebox and refresh the
-voice list. A missing diarization model can still yield a single-narrator fallback;
-voice settings do not recover undetected speakers.
+voice list. When no way of telling voices apart can run, every line gets one narrator
+voice; the job's message says so, and the next run tries again.
 
 ### Teasers & voice casting
 
@@ -231,12 +246,13 @@ archetype ("Narrator", "Adult M 1", "Adult F 2", …) and auto-assigned on the f
 tease. The cast persists (SQLite `voice_casts` table) and is reused by the full dub —
 edit it from a Library card's "Cast" button (`GET`/`PUT /api/cast`, voices from
 `GET /api/voices`, which proxies voicebox profiles or falls back to
-`dub.preset_voices`). Multi-speaker casting lands with diarization (pyannote); until
-then jobs fall back to a single narrator voice.
+`dub.preset_voices`).
 
 Open the UI, go to **Library** to see your real collection, and **Queue dub** on a
-needs-dub title to watch it flow through the queue. The CLI still works too:
-`python -m doblarr dub "<file>" --from ko --to es --subs film.srt --dry-run`.
+needs-dub title to watch it flow through the queue. Or do it all from a terminal:
+`doblarr make "<file or season folder>" --to es-419` checks the machine, analyses,
+looks the title up, dubs, re-voices flagged lines and reports. Every step is also a
+command of its own; see [docs/cli.md](docs/cli.md).
 
 ### Docker
 
@@ -269,9 +285,9 @@ the package must be **Public** in its GitHub package settings for anonymous pull
 and the pull-count badge to work. The workflow checks anonymous access and reports
 an error if publication succeeded but the image cannot be read publicly.
 
-`config/` holds `config.yaml`; `data/` holds the job store + generated Kometa
-fragment. The image is the app only (no ML stack) — the worker runs dry-run until
-Demucs/voicebox are added.
+`config/` holds `config.yaml`; `data/` holds the job store, the work folder and the
+generated Kometa fragment. This image has no local models; real dubs need the GPU
+image below (or those models installed some other way) and a speech service.
 
 #### GPU
 
@@ -281,9 +297,11 @@ an NVIDIA driver and the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 
 ```bash
-export HF_TOKEN=hf_...   # pyannote's model is gated; accept its terms on HuggingFace
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 ```
+
+Speaker grouping runs locally without an account. Only `transcribe.diarizer: pyannote`
+needs `HF_TOKEN` set, with the model's terms accepted on HuggingFace.
 
 Then open **Settings → Hardware**. It shows the GPU the container sees, its free
 memory and which libraries are installed, and lets you pick the device for each
@@ -292,33 +310,32 @@ service. The image is large (CUDA wheels) and is built locally, not published.
 
 ## Pipeline
 
-| # | Stage | Tool | Status |
-|---|-------|------|--------|
-| 1 | Extract audio | ffmpeg | ✅ real |
-| 2 | Separate dialogue vs music+FX | Demucs `htdemucs_ft` | ✅ real |
-| 3 | Timed transcript | subtitles (pysubs2) / WhisperX | ✅ real |
-| 4 | Speaker diarization | pyannote 3.1 | ✅ real |
-| 5 | Translate (dubbing-aware, length-budgeted) | Claude | ✅ real |
-| 6 | Clone voices + synthesize lines | **voicebox** | ✅ wiring |
-| 7 | Fit timing (isochrony) | ffmpeg `atempo` | ✅ real |
-| 8 | Mix dialogue over M&E + ducking | ffmpeg `sidechaincompress` | ✅ real |
-| 9 | Mux new track back | ffmpeg | ✅ real |
+| # | Stage | Tool |
+|---|-------|------|
+| 1 | Extract audio | ffmpeg |
+| 2 | Separate dialogue vs music+FX | Demucs `htdemucs_ft` |
+| 3 | Timed transcript | subtitles (pysubs2) / WhisperX |
+| 4 | Tell voices apart | local voice grouping, or pyannote |
+| 5 | Translate (dubbing-aware, length-budgeted) | Prompture: Claude, local models, voicebox |
+| 6 | Clone voices + synthesize lines | voicebox or VoiceStudio |
+| 7 | Fit timing | ffmpeg `atempo`, by line or by phrase |
+| 8 | Mix dialogue over M&E + ducking | ffmpeg `sidechaincompress` |
+| 9 | Mux the new track | ffmpeg |
 
-The whole thing runs end-to-end today in **`--dry-run`** (prints the plan, no heavy
-deps). Stubs marked 🚧 are the build-out work, each isolated in its own module
-under `doblarr/stages/`.
+Each stage is a module under `doblarr/stages/`; `doblarr/pipeline.py` runs them in
+order and resumes a stopped job from its last finished stage.
 
 ## Project layout
 
 ```
 doblarr/
-  cli.py            # CLI: serve / dub / check
+  cli.py            # the `doblarr` command; subcommands live in commands/
   server.py         # app assembly, lifespan, authentication, SSE and static UI
   routes/           # configuration, library, jobs and title API routers
   library_service.py # discovery cache, persisted scan state and webhook orchestration
   config.py         # YAML config + defaults, env overrides, secret redaction
-  config_schema.py  # pydantic validation of config.yaml (warnings, never fatal)
-  auth.py           # X-Api-Key dependency for /api/* (optional; web.api_key)
+  config_schema.py  # settings, defaults and validation (load warns, save refuses)
+  auth.py           # X-Api-Key and Host checks for /api/* (web.api_key, web.allowed_hosts)
   discovery.py      # library scan: needs-dub / partial / available
   jobs.py           # job queue (SQLite) + background worker (cancel-aware)
   store.py          # sqlite3 Database: WAL, migrations, jobs + scan_state
@@ -332,29 +349,34 @@ doblarr/
   models.py         # DubJob / Segment / Speaker
   pipeline.py       # runs the stages in order (progress, cancel, resume)
   clients/
-    base.py         # ArrClient: Session + tenacity retry + uniform errors
+    base.py         # ArrClient: Marcarr's BaseClient + retries on every verb + uniform errors
     radarr.py       # Radarr API (movies)
     sonarr.py       # Sonarr API (shows)
     plex.py         # Plex API (labels; token in header)
     voicebox.py     # voicebox HTTP client (transcribe, profiles, generate, audio)
     translator.py   # shared Prompture structured translation
   stages/           # one module per pipeline step (see table above)
-web/index.html      # application shell
-web/styles.css      # shared styles
-web/js/app.js       # routing, navigation and feature wiring
-web/js/settings-model.js # field metadata shared by settings and title plans
-web/js/api.js       # JSON requests, authentication and consistent errors
-web/js/jobs-data.js # coalesced job requests shared across screens
-web/js/             # settings, library, jobs and title feature controllers
+ui/                 # web UI (React + Vite), built into ui/dist
+  src/router.jsx    # every route, with the loader that fetches its data first
+  src/shell/        # sidebar, header, boot screen, new-dub dialog
+  src/pages/        # one folder per area: library + title, episode, dubs, voices, studio
+  src/components/   # pieces several pages use (media player, character picker, …)
+  src/lib/          # API transport, query cache, live events, pure helpers
+  src/styles/       # shared CSS (tokens, layout, one file per page)
 ```
 
 ## API
+
+The main endpoints are below; every endpoint and its parameters are listed by the
+running server at `/docs`.
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/health` | liveness (process up) |
 | GET | `/api/health/ready` | readiness (voicebox up + a source configured), 503 otherwise |
 | GET | `/api/library` | scan Radarr+Sonarr, classify every title (`?refresh=true` bypasses the scan cache) |
+| GET | `/api/library/item/{key}` | one title from the last scan by its URL key (`tmdb-…`, `tvdb-…`, `t-<title>-<year>`) |
+| GET | `/api/series/{tvdb_id}/episodes/{episode_id}` | one episode and its show, without building the whole series |
 | GET/POST | `/api/config` | read (redacted) / save config |
 | GET/POST | `/api/jobs` | list / enqueue dub jobs (`force: true` ignores cached artifacts) |
 | POST | `/api/jobs/clear-finished` | remove done+failed+cancelled jobs |
@@ -379,29 +401,50 @@ cancellation; if the server cannot be reached, remote generation may continue.
 ## Development
 
 ```bash
-pip install -e ".[dev]"   # app + pytest/pytest-cov/ruff/mypy/httpx
-python -m pytest -q       # test suite (no network or *arr services needed)
-python -m pytest -q --cov=doblarr --cov-report=term-missing   # with coverage
+pip install -e ".[dev]"   # app + pytest/pytest-cov/pytest-xdist/ruff/mypy/httpx
+python -m pytest -q -n auto            # test suite on every core (no network or *arr services needed)
+python -m pytest -q -n auto -m "not slow"   # skip the end-to-end audio renders (~1 min)
+python -m pytest -q -n auto --cov=doblarr --cov-report=term-missing   # with coverage
 ruff check .              # lint
 mypy doblarr/             # type check
 # pre-commit install      # optional: run ruff+mypy as git hooks (.pre-commit-config.yaml)
 ```
 
+`.\dev.ps1 validate` watches `doblarr/`, `tests/` and `ui/` and reruns the
+checks on every save: ruff (safe fixes applied), mypy and the fast pytest tier
+when Python changes; eslint, the node tests and the UI build when the UI
+changes. `.\dev.ps1 validate once` runs them a single time (`./dev.sh validate`
+on Linux/macOS). `check` runs everything CI does, slow tests and browser specs
+included.
+
+Tests never reach the network: `tests/conftest.py` makes every real HTTP request
+fail at once, so a test that forgets to fake a service fails fast instead of
+waiting out a connection timeout. Tests that render real audio end to end are
+marked `slow` by file (`SLOW_FILES` in the same conftest).
+
 ### Frontend checks
 
-The UI uses native JavaScript modules. There is no frontend build step and Node
-is needed only for development checks. Use Node 22 or newer:
+The UI is React, built with Vite. Use Node 22 or newer:
 
 ```bash
 npm ci
 npx playwright install chromium
-npm run check            # lint + API tests + browser regressions
+npm run dev:ui           # live-reload UI on :5363, /api proxied to a running server on :6363
+npm run build:ui         # production build into ui/dist (what `doblarr serve` serves)
+npm run check            # lint + unit tests + build + browser regressions
 npm test                 # fast API/helper tests only
-npm run test:browser     # settings, queue errors and title-plan browser flows
+npm run test:browser     # builds the UI, then runs the browser specs
 ```
 
+Every route in `ui/src/router.jsx` has a loader that fetches what the page
+needs before it renders: the first load shows one boot screen and later
+navigations a progress bar, so a deep link never paints a half-filled page.
+Data lives in one TanStack Query cache (`ui/src/lib/queries.js`); the SSE
+stream refreshes what an event changed.
+
 Browser tests start an isolated FastAPI server with temporary configuration and
-storage on port 8766; they do not use your media services or local config. They
+storage on port 8766 (`PW_PORT` changes it); they serve `ui/dist` (`UI_DIR`
+picks another build) and do not use your media services or local config. They
 use `.venv` when available, otherwise `python`; set `PYTHON` to choose another
 interpreter. Python tests share a `client_factory` fixture in `tests/conftest.py`
 for isolated API clients with automatic cleanup. Tests that exercise worker
@@ -414,39 +457,19 @@ python -m uvicorn doblarr.server:create_app --factory --reload --port 6363
 ```
 
 Settings defaults belong in `ConfigModel` in `doblarr/config_schema.py`.
-Presentation metadata belongs in `web/js/settings-model.js`; title plans reuse
-those field definitions. Controls inherited from the design mockup that had no
-backend setting have been removed. Add API calls through `api()` and shared job
-reads through `getJobs()` so authentication, error handling and concurrent reads
-stay consistent. Each feature controller receives navigation callbacks from
-`app.js`, keeping feature imports free of circular dependencies.
+Presentation metadata belongs in `ui/src/lib/settings-model.js`; title plans
+reuse those field definitions. Make API calls through `api()` in
+`ui/src/lib/api.js` and read shared data through the query objects, so
+authentication, errors and caching stay consistent. A page keeps its own
+classes in a CSS file next to it and reuses `ui/src/styles` for the rest.
 
-CI checks Python lint/types/tests and the frontend checks on pull requests and
-pushes to `dev`, `main` and `master`.
+CI is three workflows that run side by side: Backend CI (ruff, mypy, and pytest
+in a fast and a slow tier across Ubuntu/Windows and Python 3.11/3.12), Frontend
+CI (eslint, unit tests, UI build, Playwright) and Docker CI. Pull requests run
+the ones whose paths they touch; every push to `dev`, `main` and `master` runs
+all three through `release.yml` before anything publishes.
 
-## Roadmap
-
-- [x] Web UI + REST API + job queue (a real *arr shell)
-- [x] Library discovery from Radarr + Sonarr
-- [x] Settings read/save from the UI
-- [x] Plex labeling + hide (Kometa handoff) + scheduled auto-sync
-- [x] Docker packaging
-- [ ] **The real dub** — flip the worker to `dry_run=False` once these land:
-  - [x] `separate` (Demucs two-stems), `diarize` (pyannote), `whisper` transcribe
-        (whisperx/faster-whisper), `fit_timing` (atempo stretch), `mix`
-        (sidechain ducking) — `pip install doblarr[real]`
-  - [x] wire `ClaudeTranslator` (Anthropic Messages API, numbered-lines protocol)
-  - [x] voicebox running locally on `17493`
-- [ ] Voices page from real diarization/cloning data
-- [ ] Radarr/Sonarr/Plex webhook trigger → auto-dub new foreign titles overnight
-- [ ] Borrow & re-implement the duration-matching + ducking approach proven by
-      [neutrinus/dubarr](https://github.com/neutrinus/dubarr) (GPL — study, don't copy)
-
-## License
-
-MIT — see [LICENSE](LICENSE). voicebox is MIT; neutrinus/dubarr is GPL-3.0 (used
-only as a reference to re-implement from, never copied in).
-
+## Recipes, the studio and media knowledge
 
 ### Share a dub recipe
 
@@ -484,3 +507,11 @@ emphasis inside itself) and background policies are data templates under
 **Knowledge → Audio templates**, recommended per line and chosen or changed in review;
 changing one reprocesses existing takes and never generates speech. See
 [voice envelopes and background policies](docs/adaptive-audio.md).
+
+A **voice study** learns each character's voice from one film and tests it, held out, on a
+second film (`doblarr voice-study run`, `/api/voice-studies`). See [voice study](docs/voice-study.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE). voicebox is MIT; neutrinus/dubarr is GPL-3.0 (used
+only as a reference to re-implement from, never copied in).

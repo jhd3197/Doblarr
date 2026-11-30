@@ -1,0 +1,101 @@
+name: Standalone release (dry run)
+
+# Thin caller of Marcarr's reusable Sonarr-style release workflow, as a dry run
+# only. dry_run is a literal `true` for every event, so nothing is published
+# from here: no tag, GitHub release, release asset, GHCR image or PyPI upload.
+# release.yml ("Release") still owns every real publish, including the `dev`
+# and `<next>.devN` images, until the cutover described in docs/RELEASING.md.
+#
+#   pull_request (pipeline files only)  full standalone matrix, as artifacts
+#   workflow_dispatch                   full standalone matrix, as artifacts
+#   workflow_dispatch + simulate_dev_push
+#                                       the dev-image path on the chosen branch
+#   push to dev                         the dev-image path: the image is built
+#                                       for amd64 + arm64 and NOT pushed (the
+#                                       reusable workflow does not even log in
+#                                       to a registry on a dry run)
+#
+# No tag trigger and no main trigger, on purpose: those arrive with the cutover.
+# workflow_dispatch only works once this file is on the default branch, so
+# until then a pull request that touches the pipeline's own files is how the
+# matrix is proven. Other pull requests do not run it (about 20 minutes on
+# eight runners).
+on:
+  workflow_dispatch:
+    inputs:
+      simulate_dev_push:
+        description: "Run the dev-image path (docker-only) on this branch instead of the full matrix. Still a dry run: the image is built, not pushed."
+        type: boolean
+        default: false
+  push:
+    branches: [dev]
+  pull_request:
+    paths:
+      - '.github/workflows/release-standalone.yml'
+      - '.github/release.yml'
+      - 'docs/RELEASING.md'
+      # ui_package_dir is the repo root: these drive the UI build.
+      - 'package.json'
+      - 'package-lock.json'
+      # The version in the asset names.
+      - 'doblarr/__init__.py'
+
+# The reusable workflow declares these on its publishing jobs, and a called
+# workflow may not ask for more than its caller grants. A dry run does not use them.
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    # Moved by hand after a green dry run; Dependabot ignores it (.github/dependabot.yml).
+    # pipeline_ref is omitted: the scripts come from the commit of this tag.
+    uses: jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.3
+    permissions:
+      contents: write
+      packages: write
+    with:
+      app_name: Doblarr
+      package_name: doblarr
+      python_module: doblarr
+      version_path: doblarr/__init__.py
+      extras: ""                # Doblarr has no `all` extra; the plain wheel is installed
+      image_name: doblarr
+      image_title: Doblarr
+      image_description: "AI dubbing for your media library"
+      publish_pypi: false       # Doblarr does not publish to PyPI
+      publish_ghcr: true        # has no effect while dry_run is true
+      # HARDCODED. Do not make this an expression before the cutover: release.yml
+      # pushes `dev`, `<next>.devN` and `sha-…` on every push to dev, and a second
+      # pipeline pushing the same tags would fight it (docs/RELEASING.md).
+      dry_run: true
+      # The dev-image path (image only, no standalone matrix) is taken when
+      # publish_dev_images is true and the ref is dev_branch. That is a push to
+      # dev, or a manual run with simulate_dev_push, where dev_branch becomes
+      # the branch the run was started on. Pull requests and plain manual runs
+      # (also from dev) keep the full matrix. With dry_run true the image is
+      # built but never pushed, whatever these two say.
+      publish_dev_images: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.simulate_dev_push) }}
+      dev_branch: ${{ github.event_name == 'workflow_dispatch' && inputs.simulate_dev_push && github.ref_name || 'dev' }}
+      dev_docker_only: true     # the default, spelled out
+      # head_ref on a pull request: ref_name there is "123/merge".
+      # prN on a pull request: asset names end up in the Windows paths, and
+      # ISCC cannot read a file whose path reaches MAX_PATH (260). Manual runs
+      # keep the branch name.
+      asset_branch: ${{ github.event_name == 'pull_request' && format('pr{0}', github.event.pull_request.number) || github.head_ref || github.ref_name }}
+      health_path: /api/health
+      # package.json is at the repo root and the script is build:ui; Vite writes ui/dist.
+      ui_path: ui
+      ui_package_dir: "."
+      ui_build_command: npm ci --no-audit --no-fund && npm run build:ui
+      # Spelled out because the workflow's own detection joins the project dir
+      # and ui_package_dir into "././package-lock.json", and setup-node rejects
+      # any path with a "." or ".." segment. No leading "./" here either.
+      npm_cache_dependency_path: package-lock.json
+      ui_dir: doblarr/ui        # the default, spelled out: the server and package-data expect it
+      # expected_config stays at its default (true): Doblarr writes its config
+      # to $DOBLARR_CONFIG, which is what the packaged launchers set.
+      platforms: all
+      build_jobs: "4"           # the musl legs compile scikit-learn (no musllinux wheels)
+      default_port: "6363"
+      smoke_imports: doblarr.server

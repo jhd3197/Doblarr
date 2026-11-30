@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ..artifacts import digest, matches, read_json, record, stamp
 from ..clients.speech import GenerationFailed, SpeechClient, SpeechError
+from ..clients.voicebox import SAMPLING_KEYS
 from ..cues import (
     RAW,
     Artifact,
@@ -25,12 +26,13 @@ from ..cues import (
 )
 from ..errors import JobCancelled
 from ..ffmpeg import run_ffmpeg
+from ..fileio import write_json
 from ..fingerprints import generation as generation_fingerprint
 from ..models import DubJob, Speaker
 from ..performance import compose, requested_direction
-from ..telemetry import write_json
+from ..verify import spoken_form
 from .common import Plan, dry, stage, work_stem
-from .quality import spoken_form
+from .quality import engine_safe
 
 log = logging.getLogger("doblarr.synthesize")
 
@@ -222,6 +224,29 @@ def _voice_shift(cast: dict, speaker: str) -> tuple[float, float]:
     return values[0], values[1]
 
 
+def _sampling(client, engine, defaults: dict | None, cast: dict, speaker: str) -> dict:
+    """Chatterbox sampling for one speaker: config defaults, then the cast entry.
+
+    Empty when the engine can't take it, so every take made without
+    overrides keeps the request it was cached under.
+    """
+    supports = getattr(client, "supports_sampling", None)
+    if not engine or supports is None or not supports(engine):
+        return {}
+    entry = (cast or {}).get(speaker, {})
+    values = {}
+    for key in SAMPLING_KEYS:
+        raw = entry.get(key)
+        if raw is None or raw == "":
+            raw = (defaults or {}).get(key)
+        try:
+            if raw is not None and raw != "":
+                values[key] = float(raw)
+        except (TypeError, ValueError):
+            pass
+    return values
+
+
 def shift_pitch(path: Path, semitones: float, cancel=None, formant: float = 0.0) -> None:
     """Shift a generated take's pitch and formants in place, keeping its length.
 
@@ -388,6 +413,51 @@ def _resolve_profile(job, spk, vb, clips_dir, voice_mode, cast, cancel, cleanup=
     raise RuntimeError(f"no clean single-speaker reference for {spk.label}; assign a preset voice")
 
 
+def _borrow_voices(job, unvoiced: list) -> None:
+    """Give voices nobody could clone the clone of the voice they sound most like.
+
+    A few short lines (a guard, a crowd) can leave no clean sample to clone
+    from, and failing the whole dub over them helps nobody. Each such voice
+    borrows the voice of the group closest to it in the grouping's own voice
+    space (else the one heard most), and the run records who borrowed whom.
+    """
+    import numpy as np
+
+    from .common import work_stem
+
+    voiced = [s for s in job.speakers.values() if s.voicebox_profile_id]
+    if not voiced:
+        raise RuntimeError("no voice could be cloned for this episode; assign preset voices")
+    centres: dict[str, np.ndarray] = {}
+    sidecar = (Path(job.vocals).parent / f"{work_stem(job)}.speakers.json") if job.vocals else None
+    if sidecar is not None and sidecar.is_file():
+        groups: dict[str, list] = {}
+        for line in json.loads(sidecar.read_text(encoding="utf-8")).get("lines") or []:
+            if line.get("vector"):
+                groups.setdefault(str(line.get("speaker")), []).append(line["vector"])
+        for label, vectors in groups.items():
+            mean = np.mean(np.asarray(vectors, dtype=float), axis=0)
+            norm = float(np.linalg.norm(mean))
+            if norm:
+                centres[label] = mean / norm
+    heard = {s.label: sum(seg.duration for seg in job.segments if seg.speaker == s.label)
+             for s in voiced}
+    for speaker in unvoiced:
+        mine = centres.get(speaker.label)
+        scored = [(float(mine @ centres[s.label]), s) for s in voiced
+                  if mine is not None and s.label in centres]
+        similarity, donor = max(scored, key=lambda row: row[0]) if scored else (
+            None, max(voiced, key=lambda s: heard.get(s.label, 0.0)))
+        speaker.voicebox_profile_id = donor.voicebox_profile_id
+        speaker.reference_clip = donor.reference_clip
+        how = f" (similarity {similarity:.2f})" if similarity is not None else ""
+        log.warning("no clone reference for %s; borrowing %s's voice%s", speaker.label,
+                    donor.label, how)
+        job.metrics.setdefault("voices_borrowed", {})[speaker.label] = {
+            "from": donor.label, "similarity": round(similarity, 3) if similarity is not None
+            else None}
+
+
 def _register_take(seg, signature: dict, dest: Path, state: str, *, origin: str = "auto",
                    attempt: int = 0, select: bool = True) -> Take:
     """Record the raw generation for this cue and select it.
@@ -461,7 +531,8 @@ def reused_selection(seg) -> bool:
 def candidates(job, vb, work_dir: Path, requests: dict, *, cast=None, engine=None,
                model_size=None, seed=None, budget=None, cancel=None, limit: int = 4,
                knowledge=None, pronunciations=None, locale_direction="",
-               character_notes=None, narrator_delivery="", narrator_speakers=None) -> int:
+               character_notes=None, narrator_delivery="", narrator_speakers=None,
+               sampling=None) -> int:
     """Generate extra takes for the cues a reviewer asked to hear alternatives for.
 
     Bounded three ways: `limit` per cue, the shared request budget, and only
@@ -496,8 +567,8 @@ def candidates(job, vb, work_dir: Path, requests: dict, *, cast=None, engine=Non
                                if (narrator_speakers is not None
                                    and seg.speaker in narrator_speakers) else ""))
         delivery = requested_direction(seg.intent)
-        text = seg.tts_text or spoken_form(seg.text_translated or seg.text_src,
-                                           pronunciations or {})
+        text = engine_safe(seg.tts_text or spoken_form(seg.text_translated or seg.text_src,
+                                                       pronunciations or {}), engine)
         for attempt in range(1, wanted + 1):
             if cancel is not None and cancel.is_set():
                 raise JobCancelled("cancelled during candidate generation")
@@ -522,6 +593,9 @@ def candidates(job, vb, work_dir: Path, requests: dict, *, cast=None, engine=Non
                 signature["pitch_semitones"] = pitch
             if formant:
                 signature["formant_semitones"] = formant
+            line_sampling = _sampling(vb, voice_engine, sampling, cast, seg.speaker)
+            if line_sampling:
+                signature["sampling"] = line_sampling
             dest = clips_dir / f"line_{seg.index:04d}.candidate{attempt}.wav"
             existing = seg.audio.take(take_id(generation_fingerprint(signature), attempt))
             if existing is not None and existing.raw is not None and existing.raw.exists():
@@ -538,6 +612,8 @@ def candidates(job, vb, work_dir: Path, requests: dict, *, cast=None, engine=Non
                 kwargs["seed"] = signature["seed"]
             if delivery:
                 kwargs["instruct"] = delivery
+            if line_sampling:
+                kwargs["sampling"] = line_sampling
             take = None
             try:
                 vb.synthesize_to_file(signature["profile"], text, job.target_lang, dest,
@@ -615,6 +691,8 @@ def run(
     locale_direction="",
     character_notes=None,
     clone_cleanup=False,
+    borrow_voice=True,
+    sampling=None,
 ) -> Plan | None:
     clips_dir = _clips_dir(job, work_dir)
     log.info("synthesize %d lines (voice_mode=%s)", len(job.segments), voice_mode)
@@ -659,6 +737,7 @@ def run(
         for i, speaker in enumerate(job.speakers.values()):
             if not cast.get(speaker.label, {}).get("voice"):
                 cast[speaker.label] = {"voice": preset_voices[i % len(preset_voices)]}
+    unvoiced = []
     for speaker in job.speakers.values():
         try:
             _resolve_profile(job, speaker, vb, clips_dir, voice_mode, cast or {}, cancel,
@@ -666,6 +745,9 @@ def run(
         except RuntimeError:
             entry = cast.get(speaker.label, {})
             if not entry.get("fallback_voice"):
+                if borrow_voice:
+                    unvoiced.append(speaker)
+                    continue
                 raise
             # No clean reference exists for this character (a whisper, a crowd):
             # the cast named a preset to use instead, and that is recorded.
@@ -675,6 +757,8 @@ def run(
             entry["engine"] = entry.get("fallback_engine") or entry.get("engine")
             speaker.voicebox_profile_id = entry["voice"]
             job.metrics.setdefault("clone_fallbacks", []).append(speaker.label)
+    if unvoiced:
+        _borrow_voices(job, unvoiced)
 
     # Generate every line. Per-line resume: clips already on disk from a
     # previous (failed/interrupted) run are kept, not regenerated.
@@ -735,6 +819,7 @@ def run(
             seg.applied_rules = applied
         else:
             text = spoken_form(seg.text_translated or seg.text_src, pronunciations or {})
+        text = engine_safe(text, voice_engine)
         signature = {
             "text": text,
             "language": job.target_lang,
@@ -753,6 +838,25 @@ def run(
             signature["pitch_semitones"] = pitch
         if formant:
             signature["formant_semitones"] = formant
+        line_sampling = _sampling(client, voice_engine, sampling, cast, seg.speaker)
+        if line_sampling:
+            signature["sampling"] = line_sampling
+        # A take already made for exactly this request and kept in a file of
+        # its own (an earlier attempt the quality stage preferred) is reused
+        # rather than replaced by whatever the line's usual file holds now.
+        known = seg.audio.take(take_id(generation_fingerprint(signature), 0))
+        if (not force and known is not None and known.raw is not None
+                and known.raw.exists() and Path(known.raw.path) != dest):
+            previous = seg.audio.selection.take_id if seg.audio.selection else None
+            if previous != known.take_id:
+                seg.audio.selection = Selection(take_id=known.take_id, reason="auto",
+                                                previous=previous, at=now())
+                seg.audio.invalidate_after(RAW)
+            seg.audio_clip = Path(known.raw.path)
+            count("tts_cache_hits")
+            log.info("  line %d/%d kept (earlier attempt %s)", position, total,
+                     known.take_id)
+            return
         receipt = dest.with_suffix(".json")
         try:
             saved = json.loads(receipt.read_text()) if receipt.exists() else {}
@@ -777,6 +881,8 @@ def run(
             kwargs["seed"] = seed + seg.revision
         if delivery:
             kwargs["instruct"] = delivery
+        if line_sampling:
+            kwargs["sampling"] = line_sampling
         try:
             client.synthesize_to_file(
                 seg.voice or spk.voicebox_profile_id,

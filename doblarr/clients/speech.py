@@ -43,7 +43,7 @@ class SpeechClient(ArrClient):
     # Engines whose curated preset voices the voice catalog lists.
     preset_engines: tuple[str, ...] = ()
 
-    def __init__(self, base_url: str, timeout: int = 600, headers: dict | None = None):
+    def __init__(self, base_url: str, timeout: float = 600, headers: dict | None = None):
         super().__init__(base_url, timeout=timeout, headers=headers)
         self.observer = None
 
@@ -63,12 +63,16 @@ class SpeechClient(ArrClient):
         """Whether `engine` can be given a delivery instruction at all."""
         return False
 
+    def supports_sampling(self, engine: str) -> bool:
+        """Whether `engine` takes exaggeration / cfg_weight / temperature overrides."""
+        return False
+
     def supports_cloning(self, engine: str) -> bool | None:
         """Whether `engine` clones from a reference; None when the service cannot say."""
         return None
 
     # -- service ----------------------------------------------------------
-    def health(self, timeout: int = 15) -> dict:
+    def health(self, timeout: float = 15) -> dict:
         raise NotImplementedError
 
     def llm_generate(self, prompt: str, system: str | None = None, **options) -> str:
@@ -106,7 +110,7 @@ class SpeechClient(ArrClient):
     # -- generation -------------------------------------------------------
     def generate(self, profile_id: str, text: str, language: str, seed: int | None = None,
                  model_size: str | None = None, engine: str | None = None,
-                 instruct: str | None = None) -> str:
+                 instruct: str | None = None, sampling: dict | None = None) -> str:
         """Start one generation; return an id for `generation_status`/`fetch_audio`."""
         raise NotImplementedError
 
@@ -124,7 +128,7 @@ class SpeechClient(ArrClient):
 
     def _check_direction(self, engine: str | None, instruct: str | None) -> None:
         if instruct and not self.supports_direction(engine or ""):
-            raise self._error(
+            raise self._fail(
                 f"{self.service} engine {engine or '(default)'} does not accept "
                 "delivery instructions")
 

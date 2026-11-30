@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
-import { languageName, loadLanguages, targetChoices } from '../../web/js/languages.js';
+import { languageName, loadLanguages, targetChoices } from '../../ui/src/lib/languages.js';
 
 const originalFetch = globalThis.fetch;
 beforeEach(() => {
   const values = new Map();
   globalThis.localStorage = { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) };
-  globalThis.window = { prompt: () => '', dispatchEvent: () => {} };
+  globalThis.window = { dispatchEvent: () => {} };
 });
 afterEach(() => { globalThis.fetch = originalFetch; });
 

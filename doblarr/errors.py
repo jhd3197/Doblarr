@@ -8,6 +8,8 @@ an `http_status` so the web layer can map failures to consistent JSON responses
 
 from __future__ import annotations
 
+from marcarr.common.errors import ClientError
+
 
 class DoblarrError(Exception):
     """Base error; `http_status` is the API response code for this failure."""
@@ -19,6 +21,12 @@ class ConfigError(DoblarrError):
     """A required service/section is not configured (caller-fixable)."""
 
     http_status = 400
+
+
+class InvalidSettings(DoblarrError):
+    """A settings change would store a value the schema rejects."""
+
+    http_status = 422
 
 
 class NotFoundError(DoblarrError):
@@ -37,8 +45,10 @@ class JobCancelled(DoblarrError):
     """A dub job was cancelled — by the user, or by killing its ffmpeg run."""
 
 
-class ArrClientError(DoblarrError):
-    """An upstream *arr-style service (Radarr/Sonarr/Plex/voicebox) failed."""
+class ArrClientError(DoblarrError, ClientError):
+    """An upstream *arr-style service (Radarr/Sonarr/Plex/voicebox) failed.
+
+    Also Marcarr's shared `ClientError`, which its `BaseClient` retries on."""
 
     http_status = 502
 

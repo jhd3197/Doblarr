@@ -15,23 +15,21 @@ analysis uses (both come from the same file, decoded from its start).
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+from ..ffmpeg import probe_json
+
 SCENE_THRESHOLD = 0.32
 MIN_SHOT = 0.4          # cuts closer than this are flashes, merged into one shot
 
 
 def probe_video(path: Path) -> dict:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=width,height,avg_frame_rate:format=duration", "-of", "json", str(path)],
-        capture_output=True, check=False, text=True, timeout=60).stdout
-    data = json.loads(out or "{}")
+    data = probe_json(path, "-select_streams", "v:0", "-show_entries",
+                      "stream=width,height,avg_frame_rate:format=duration")
     stream = (data.get("streams") or [{}])[0]
     try:
         num, den = str(stream.get("avg_frame_rate") or "0/1").split("/")
@@ -108,16 +106,21 @@ def shots(path: Path, threshold: float = SCENE_THRESHOLD, cancel=None) -> dict:
             if score and time is not None:
                 cuts.append((time, float(score.group(1))))
                 time = None
-    boundaries = [0.0]
-    for t, _score in sorted(cuts):
-        if t - boundaries[-1] >= MIN_SHOT:
-            boundaries.append(round(t, 3))
-    end = info["duration"] or (boundaries[-1] + 1.0)
-    rows = [{"id": f"shot-{i:04d}", "start": a, "end": round(b, 3)}
-            for i, (a, b) in enumerate(zip(boundaries, [*boundaries[1:], end], strict=True))
-            if b > a]
+    rows = shot_rows([t for t, _score in cuts], info["duration"])
     return {"method": method, "threshold": threshold, "shots": rows, "video": info,
             "cuts": len(rows) - 1}
+
+
+def shot_rows(cuts: list[float], duration: float) -> list[dict]:
+    """Cut times → shots [{id, start, end}] from 0 to the end, flashes merged."""
+    boundaries = [0.0]
+    for t in sorted(cuts):
+        if t - boundaries[-1] >= MIN_SHOT:
+            boundaries.append(round(t, 3))
+    end = duration or (boundaries[-1] + 1.0)
+    return [{"id": f"shot-{i:04d}", "start": a, "end": round(b, 3)}
+            for i, (a, b) in enumerate(zip(boundaries, [*boundaries[1:], end], strict=True))
+            if b > a]
 
 
 def _pyscenedetect(path: Path) -> list[tuple[float, float]]:

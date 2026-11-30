@@ -47,3 +47,11 @@ test-results/
 /docs/plan
 /docs/plans/
 /graphify-out
+
+# React UI build (docs/react-migration.md)
+ui/dist/
+ui/dist-*/
+# the release pipeline's copy of ui/dist, and its standalone builds (docs/RELEASING.md)
+/doblarr/ui/
+dist-standalone/
+dist-win/
