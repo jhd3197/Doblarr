@@ -1,9 +1,0 @@
-{
-  "name": "doblarr-ui-release-shim",
-  "private": true,
-  "description": "Not the UI's package: dependencies and scripts live in ../package.json. The standalone release pipeline runs `npm ci && npm run build` in this folder (docs/RELEASING.md); this forwards to the repo root, and Vite still writes ui/dist.",
-  "type": "module",
-  "scripts": {
-    "build": "cd .. && npm ci --no-audit --no-fund && npm run build:ui"
-  }
-}

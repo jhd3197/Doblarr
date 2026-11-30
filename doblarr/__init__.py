@@ -7,4 +7,4 @@ voice-cloned TTS (via the voicebox service), time-fitting, mixing, and muxing.
 Doblarr owns the movie-specific pipeline; voicebox owns voice cloning + TTS.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.19.dev0"
