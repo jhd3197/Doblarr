@@ -15,7 +15,8 @@ RUN npm run build:ui
 
 FROM nvidia/cuda:12.9.2-cudnn-runtime-ubuntu22.04
 
-ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+# The torch wheel index must match the CUDA runtime above.
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu129
 
 # Model downloads persist in the data volume instead of the container.
 ENV DEBIAN_FRONTEND=noninteractive \
