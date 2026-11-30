@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { FIELD_BY_KEY, PLAN_FIELDS, SECTIONS, marcarrModules, settingsPayload } from '../../ui/src/lib/settings-model.js';
+import { FIELD_BY_KEY, PLAN_FIELDS, SECTIONS, connectionTest, marcarrModules, settingsPayload } from '../../ui/src/lib/settings-model.js';
 import { SOURCES } from '../../ui/src/lib/scene-player.js';
 
 // Settings describe presentation only, so what these check is that every
@@ -151,8 +151,10 @@ test('sections follow the shared settings order, ids and labels', () => {
     ['research', 'Research'], ['discovery', 'Discovery'], ['speech', 'Transcript'],
     ['translate', 'Translation'], ['voices', 'Voices'], ['audio', 'Timing & mix'],
     ['adaptive', 'Envelopes'], ['hardware', 'Hardware'], ['decisions', 'Decisions'],
-    ['output', 'Output'], ['queue', 'Queue & storage'], ['advanced', 'Advanced'],
+    ['output', 'Output'], ['queue', 'Queue & storage'], ['advanced', 'Advanced'], ['about', 'About'],
   ]);
+  // About is always last, with Advanced in the shared slot just before it; it saves nothing.
+  assert.deepEqual(SECTIONS.at(-1).groups.flatMap(g => g.fields), []);
   // Marcarr's own fields left Connections for the Marcarr section.
   const keysOf = id => SECTIONS.find(s => s.id === id).groups.flatMap(g => g.fields.map(f => f.k));
   assert.deepEqual(keysOf('marcarr'),
@@ -169,7 +171,7 @@ test('every key and token is a secret field', () => {
     'research.tmdb_api_key', 'voicestudio.api_key', 'web.api_key']);
 });
 
-test('a save sends only what changed, and never a masked or emptied secret', () => {
+test('a save sends only what changed: never a masked secret, and "" for a cleared one', () => {
   const saved = {
     connect: { radarr_url: 'http://radarr:7878', radarr_api_key: '••••••', sonarr_api_key: '' },
     general: { target_languages: ['en', 'es'] },
@@ -179,9 +181,12 @@ test('a save sends only what changed, and never a masked or emptied secret', () 
   const draft = structuredClone(saved);
   assert.deepEqual(settingsPayload(saved, draft), { payload: {}, restart: false });
   draft.dub.teaser_minutes = 5;
-  draft.connect.radarr_api_key = '';        // Change pressed, nothing typed
   draft.general.target_languages = 'en, es';  // retyped to the same list
   assert.deepEqual(settingsPayload(saved, draft), { payload: { dub: { teaser_minutes: 5 } }, restart: false });
+  draft.connect.radarr_api_key = '';        // Clear pressed
+  assert.deepEqual(settingsPayload(saved, draft),
+    { payload: { dub: { teaser_minutes: 5 }, connect: { radarr_api_key: '' } }, restart: false });
+  draft.connect.radarr_api_key = '••••••';  // Discard, or Change with nothing typed
   draft.connect.sonarr_api_key = 'new-key';
   draft.general.target_languages = 'en, fr ,';
   draft.web.port = 7000;
@@ -212,11 +217,42 @@ test('Marcarr modules become status rows with a short reason', () => {
     faces: module({ enabled: false, state: 'blocked', effective: 'blocked', blocked_by: ['shots'] }),
     tags: module({ enabled: false, state: 'off', effective: 'off', reason: 'Off in Settings' }),
     cast: module({ enabled: false, state: 'missing', effective: '', install: 'pip install marcarr[cast]' }),
+    places: module({ enabled: false, state: 'needs_approval', effective: 'needs_approval' }),
+    plates: module({ effective: 'effective' }),
   } }), [
     { name: 'shots', status: 'on', reason: '' },
     { name: 'scenes', status: 'degraded', reason: 'Runs without subtitles' },
     { name: 'faces', status: 'blocked', reason: 'Needs shots' },
     { name: 'tags', status: 'off', reason: 'Off in Settings' },
     { name: 'cast', status: 'blocked', reason: 'pip install marcarr[cast]' },
+    { name: 'places', status: 'pending', reason: 'Waiting for approval in Marcarr' },
+    { name: 'plates', status: 'on', reason: '' },
   ]);
+});
+
+test('a URL test sends the draft address and the draft secret as it stands', () => {
+  const draft = {
+    connect: { radarr_url: ' http://radarr.test:7878 ', radarr_api_key: '••••••',
+      sonarr_url: 'http://sonarr.test:8989', sonarr_api_key: '', plex_url: 'http://plex.test:32400', plex_token: 'typed' },
+    voicebox: { base_url: 'http://voicebox.test:17493' },
+    voicestudio: { base_url: 'http://studio.test:8000', api_key: null },
+    marcarr: { url: 'http://marcarr.test:7470', api_key: '••••••', register_key: 'other' },
+  };
+  // The mask stands for the stored key, which the server fills in.
+  assert.deepEqual(connectionTest('connect.radarr_url', draft),
+    { service: 'radarr', body: { url: 'http://radarr.test:7878', api_key: '••••••' } });
+  // A cleared key is tested as empty, a typed one as typed.
+  assert.deepEqual(connectionTest('connect.sonarr_url', draft),
+    { service: 'sonarr', body: { url: 'http://sonarr.test:8989', api_key: '' } });
+  assert.deepEqual(connectionTest('connect.plex_url', draft),
+    { service: 'plex', body: { url: 'http://plex.test:32400', token: 'typed' } });
+  assert.deepEqual(connectionTest('voicebox.base_url', draft),
+    { service: 'voicebox', body: { url: 'http://voicebox.test:17493' } });
+  assert.deepEqual(connectionTest('voicestudio.base_url', draft),
+    { service: 'voicestudio', body: { url: 'http://studio.test:8000', api_key: '' } });
+  assert.deepEqual(connectionTest('marcarr.url', draft),
+    { service: 'marcarr', body: { url: 'http://marcarr.test:7470', api_key: '••••••' } });
+  assert.equal(connectionTest('translate.endpoint', draft), null);
+  // Every URL field has a test.
+  assert.deepEqual(Object.values(FIELD_BY_KEY).filter(f => f.t === 'url' && !connectionTest(f.k, draft)), []);
 });
