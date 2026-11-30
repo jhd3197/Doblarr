@@ -30,11 +30,11 @@ releases are grouped too. Label pull requests accordingly:
 ## The standalone pipeline (dry run only)
 
 `release-standalone.yml` is a thin caller of Marcarr's reusable Sonarr-style
-release workflow, pinned to the Marcarr tag `v0.3.4`
-(`jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.4`). How that
+release workflow, pinned to the Marcarr tag `v0.3.6`
+(`jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.6`). How that
 pipeline works, what each platform needs, how assets are named and what every
 input means is in
-[Marcarr's RELEASING.md at that tag](https://github.com/jhd3197/marcarr/blob/v0.3.4/docs/RELEASING.md).
+[Marcarr's RELEASING.md at that tag](https://github.com/jhd3197/marcarr/blob/v0.3.6/docs/RELEASING.md).
 
 Doblarr keeps no copy of the pipeline's scripts. Every job checks out Marcarr at
 the tag's commit next to the Doblarr checkout and runs the build, smoke-test and

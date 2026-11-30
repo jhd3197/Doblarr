@@ -52,7 +52,7 @@ jobs:
   release:
     # Moved by hand after a green dry run; Dependabot ignores it (.github/dependabot.yml).
     # pipeline_ref is omitted: the scripts come from the commit of this tag.
-    uses: jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.4
+    uses: jhd3197/marcarr/.github/workflows/release-reusable.yml@v0.3.6
     permissions:
       contents: write
       packages: write
