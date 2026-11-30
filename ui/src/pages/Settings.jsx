@@ -2,19 +2,19 @@ import { useState } from 'react';
 import { redirect, useBlocker, useLocation, useNavigate, useOutletContext } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
-  AuthPanel, Field, MarcarrConnectionPanel, NumberField, PathField, SecretField, Segmented, SelectField,
-  SettingsCard, SettingsSection, SettingsShell, TextAreaField, TextField, ToggleField, UrlField,
-  searchWithSection, sectionFromSearch, useDraft, useUnsavedGuard,
+  AboutPanel, AuthPanel, ConfirmDialog, Field, MarcarrConnectionPanel, NumberField, PathField, SecretField,
+  Segmented, SelectField, SettingsCard, SettingsSection, SettingsShell, TextAreaField, TextField, ToggleField,
+  UnsavedChangesDialog, UrlField, searchWithSection, sectionFromSearch, useDraft, useUnsavedGuard,
 } from '@marcarr/settings-kit';
 import '@marcarr/settings-kit/tokens.css';
 import '@marcarr/settings-kit/settings.css';
 import './settings.css';
 import { configQuery, ensure, hardwareQuery, languagesQuery, marcarrQuery, queryClient, statusQuery } from '../lib/queries.js';
 import { api } from '../lib/api.js';
-import { confirmDialog } from '../lib/dialogs.js';
+import { notify } from '../lib/notice.js';
 import { safeSet } from '../lib/storage.js';
 import { REPO_URL, STARRED_KEY } from '../lib/star.js';
-import { applyDeviceOptions, connectionTest, isBoolField, marcarrModules, SECTIONS, settingsPayload } from '../lib/settings-model.js';
+import { applyDeviceOptions, connectionTest, FIELD_BY_KEY, isBoolField, marcarrModules, SECTIONS, settingsPayload } from '../lib/settings-model.js';
 import { hardwareDetails } from '../lib/hardware.js';
 
 const IDS = SECTIONS.map(s => s.id);
@@ -80,33 +80,36 @@ function MarcarrStatus({ st }) {
   );
 }
 
-// Tries the draft address of a URL field without saving it; the server answers {ok, message}.
-const runTest = (key, draft) => {
-  const { service, body } = connectionTest(key, draft);
-  return api(`config/test/${service}`, { method: 'POST', json: body });
-};
+// Tries the draft address of a URL field without saving it; the server answers
+// {ok, message}, which the field shows. A request it refuses throws, and shows the same way.
+async function runTest(key, draft, saved) {
+  const { service, body, heldBack } = connectionTest(key, draft, saved);
+  const answer = await api(`config/test/${service}`, { method: 'POST', json: body });
+  return heldBack && !answer.ok
+    ? { ...answer, message: `${answer.message}. The saved key is not sent to a new address; enter it again` } : answer;
+}
 
 const MARCARR_KEYS = { url: 'url', apiKey: 'api_key', registerKey: 'register_key' };
 
-// The kit's panel takes the test's state from outside, unlike a UrlField of its own.
-function MarcarrPanel({ draft, set, reset, children }) {
+function MarcarrPanel({ draft, saved, set, reset, showKeys, children }) {
   const { data: st } = useQuery(marcarrQuery);
+  // The panel shows the answer the test returns, but takes "testing" from outside.
   const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState(null);
   const values = draft.marcarr || {};
-  async function test() {
-    setTesting(true);
-    const r = await runTest('marcarr.url', draft).catch(err => ({ ok: false, message: err.message }));
-    setResult({ ok: Boolean(r.ok), text: r.message });
-    setTesting(false);
-  }
+  // The panel's labels are its own, so a config key goes under the row's help text.
+  const hint = key => {
+    const text = key === 'marcarr.register_key' ? FIELD_BY_KEY[key].h : undefined;
+    return showKeys ? <>{text}<code className="settings-key">{key}</code></> : text;
+  };
   return (
     <MarcarrConnectionPanel url={values.url || ''} apiKey={values.api_key || ''} registerKey={values.register_key || ''}
-      onChange={patch => {
-        setResult(null);  // the answer was about the address and key as they were
-        set('marcarr', Object.fromEntries(Object.entries(patch).map(([k, v]) => [MARCARR_KEYS[k], v])));
+      onChange={patch => set('marcarr', Object.fromEntries(Object.entries(patch).map(([k, v]) => [MARCARR_KEYS[k], v])))}
+      onTest={async () => {
+        setTesting(true);
+        try { return await runTest('marcarr.url', draft, saved); } finally { setTesting(false); }
       }}
-      onTest={test} testing={testing} result={result}
+      testing={testing} urlHint={hint('marcarr.url')} apiKeyHint={hint('marcarr.api_key')}
+      registerKeyHint={hint('marcarr.register_key')}
       status={<MarcarrStatus st={st} />} modules={marcarrModules(st)} reset={reset}>
       {children}
     </MarcarrConnectionPanel>
@@ -118,8 +121,10 @@ const UPDATE_TEXT = {
   available: u => `Doblarr ${u.latest} is available; this is ${u.current}.`,
   unknown: () => 'Could not find out: GitHub did not answer, or there is no release yet.',
 };
+const copyPath = path => navigator.clipboard.writeText(path).catch(() => notify('Could not copy the path'));
 
-// Always the last section: version, update status, links, where the data is, and the star prompt.
+// Always the last section, in the kit's one About layout: version, update check,
+// data folder, logs, then the links with the star prompt.
 function About({ config }) {
   const { data: status } = useQuery(statusQuery);
   const [update, setUpdate] = useState(null);  // null: not asked; 'checking'; else the server's answer
@@ -127,47 +132,41 @@ function About({ config }) {
     setUpdate('checking');
     setUpdate(await api('updates').catch(() => ({ status: 'unknown' })));
   }
-  const link = (href, text) => <a className="msk-btn msk-sm" href={href} target="_blank" rel="noopener noreferrer">{text}</a>;
+  const workDir = config.paths?.work_dir || '';
   return (
-    <>
-      <SettingsSection id="about" title="About">
-        <Field label="Version"><span className="msk-mono" id="aboutVersion">{status?.version || 'unknown'}</span></Field>
-        <Field label="Updates" hint="Asks GitHub for the latest release, only when you press the button.">
-          <span id="updateStatus" className="settings-update" data-state={update?.status || ''}>
-            {!update ? 'Not checked.' : update === 'checking' ? 'Checking…' : (UPDATE_TEXT[update.status] || UPDATE_TEXT.unknown)(update)}
-          </span>
-          <button type="button" className="msk-btn msk-sm" disabled={update === 'checking'} onClick={check}>Check for updates</button>
-          {update?.status === 'available' && link(update.url, 'Release notes')}
-        </Field>
-        <Field label="Links">
-          {link(REPO_URL, 'GitHub')}{link(`${REPO_URL}/issues`, 'Issues')}
-          {link(`${REPO_URL}#readme`, 'Documentation')}{link(`${REPO_URL}/releases`, 'Releases')}
-        </Field>
-        <PathField label="Data folder" value={config.paths?.work_dir || ''} />
-        <PathField label="Log file" value={config.general?.log_file || 'Not set'} />
-      </SettingsSection>
-      <SettingsSection id="about-star" title="Enjoying Doblarr?">
-        <SettingsCard>
-          <Field label={<><span aria-hidden="true">★</span> Star the repo</>}>
-            <span className="msk-hint settings-star">Please don&apos;t forget to star the repo. It&apos;s free and helps the project go a long way.</span>
-            <a className="msk-btn msk-pri" href={REPO_URL} target="_blank" rel="noopener noreferrer" data-star-go
-              onClick={() => safeSet(STARRED_KEY, '1')}>Star on GitHub</a>
-          </Field>
-        </SettingsCard>
-      </SettingsSection>
-    </>
+    <AboutPanel version={status?.version || 'unknown'} versionHint="This is the version that's running."
+      updates={<>
+        <span id="updateStatus" className="msk-hint" data-state={update?.status || ''}>
+          {!update || update === 'checking' ? 'Asks GitHub for the latest release, only when you press Check.'
+            : (UPDATE_TEXT[update.status] || UPDATE_TEXT.unknown)(update)}
+        </span>
+        {update?.status === 'available' && (
+          <a className="msk-btn msk-sm" href={update.url} target="_blank" rel="noopener noreferrer">Release notes</a>)}
+      </>}
+      onCheckUpdates={check} checkingUpdates={update === 'checking'}
+      dataFolder={workDir} onCopyDataFolder={copyPath}
+      // Where the server log goes when no file is named (logging_setup.py).
+      logsPath={config.general?.log_file || `${workDir.replace(/[\\/]+$/, '')}/logs/doblarr.log`} onCopyLogs={copyPath}
+      links={[{ label: 'GitHub', href: REPO_URL }, { label: 'Issues', href: `${REPO_URL}/issues` },
+        { label: 'Documentation', href: `${REPO_URL}#readme` }, { label: 'Releases', href: `${REPO_URL}/releases` }]}
+      support={<>
+        {/* Its own link, not one of `links`: a click is remembered, as on the sidebar card. */}
+        <a className="msk-btn msk-sm" href={REPO_URL} target="_blank" rel="noopener noreferrer" data-star-go
+          onClick={() => safeSet(STARRED_KEY, '1')}>Star on GitHub</a>
+        <span className="msk-hint">Please don&apos;t forget to star the repo. It&apos;s free and helps the project go a long way.</span>
+      </>} />
   );
 }
 
 // One setting, as the kit field its type calls for.
-function Setting({ field: f, value, onChange, showKeys, reset, onTest }) {
+function Setting({ field: f, value, onChange, showKeys, reset, onTest, relatedKey }) {
   // The config key sits under the label; the field keeps its plain name for assistive tech.
   const label = showKeys ? <>{f.l}<code className="settings-key">{f.k}</code></> : f.l;
   const hint = f.h || undefined;
   const text = value === undefined || value === null ? '' : value;
-  const common = { label, hint, onChange };
-  if (f.t === 'secret') return <SecretField {...common} aria-label={f.l} value={text} reset={reset} />;
-  if (f.t === 'url') return <UrlField {...common} value={String(text)} onTest={onTest} />;
+  const common = { label, hint, onChange, 'aria-label': f.l };
+  if (f.t === 'secret') return <SecretField {...common} value={text} reset={reset} />;
+  if (f.t === 'url') return <UrlField {...common} value={String(text)} onTest={onTest} relatedKey={relatedKey} />;
   if (f.t === 'path') return <PathField {...common} value={String(text)} />;
   // An emptied number is "unset", as the server stores it.
   if (f.t === 'number') return <NumberField {...common} value={text} onChange={v => onChange(v === '' ? null : v)} />;
@@ -177,7 +176,7 @@ function Setting({ field: f, value, onChange, showKeys, reset, onTest }) {
       value={typeof text === 'string' ? text : JSON.stringify(text, null, 2)} />;
   }
   if (f.t === 'choice') {
-    if (isBoolField(f)) return <ToggleField label={label} aria-label={f.l} on={Boolean(value)} onChange={onChange} description={hint} />;
+    if (isBoolField(f)) return <ToggleField {...common} hint={undefined} on={Boolean(value)} description={hint} />;
     if (f.o.length <= 3 && !f.emptyLabel) {
       return (
         <Field label={label} hint={hint}>
@@ -205,30 +204,24 @@ export function Settings() {
   const [showKeys, setShowKeys] = useState(false);
   const [restart, setRestart] = useState(false);
   const [renewed, setRenewed] = useState(false);
+  const [leaving, setLeaving] = useState(null);       // a blocked navigation, while the kit's prompt is up
+  const [removingKey, setRemovingKey] = useState(false);
   const current = SECTIONS.find(s => s.id === sectionFromSearch(location.search, IDS));
 
-  // Leaving for another page with unsaved edits asks first (the app's own dialog; the
-  // kit has no prompt). Moving between ?section= values stays on this path and is free.
+  // Leaving for another page with unsaved edits asks first, with the kit's prompt.
+  // Moving between ?section= values stays on this path and is free.
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
     dirty && currentLocation.pathname !== nextLocation.pathname);
-  useUnsavedGuard({
-    when: dirty,  // also keeps the browser's warning before a reload or a closed tab
-    blocker,
-    onBlock: async ({ proceed, reset: stay }) => {
-      const leave = await confirmDialog({ title: 'Leave settings?', confirmLabel: 'Leave', danger: true,
-        message: 'You have unsaved changes. They are lost if you leave this page.' });
-      if (leave) proceed(); else stay();
-    },
-  });
+  // `when` also keeps the browser's warning before a reload or a closed tab.
+  useUnsavedGuard({ when: dirty, blocker, onBlock: setLeaving });
 
-  async function save() {
+  async function save(keyRemovalConfirmed = false) {
     const { payload, restart: atStart, error: invalid } = settingsPayload(saved, draft);
     if (invalid) { setError(invalid); return; }
     setError('');
     // Only the spelling differs (a reformatted JSON box, a retyped list): nothing to send.
     if (!Object.keys(payload).length) { discard(); return; }
-    if (payload.web?.api_key === '' && !await confirmDialog({ title: 'Remove the API key?', confirmLabel: 'Remove key', danger: true,
-      message: 'Without a key, anyone who can reach Doblarr can use its API, until it restarts and makes a new one.' })) return;
+    if (payload.web?.api_key === '' && !keyRemovalConfirmed) { setRemovingKey(true); return; }
     setSaving(true);
     try {
       const data = await api('config', { method: 'POST', json: payload });
@@ -258,9 +251,10 @@ export function Settings() {
   const fields = list => list.map(f => {
     if (f.t === 'info') return <HardwareInfo key={f.id} field={f} />;
     const [section, key] = f.k.split('.');
+    const test = connectionTest(f.k, draft, saved);
     return <Setting key={f.k} field={f} value={draft[section]?.[key]} showKeys={showKeys} reset={reset}
       onChange={v => set(section, { [key]: v })}
-      onTest={connectionTest(f.k, draft) ? () => runTest(f.k, draft) : undefined} />;
+      onTest={test ? () => runTest(f.k, draft, saved) : undefined} relatedKey={test?.relatedKey} />;
   });
 
   function group(g, i) {
@@ -274,7 +268,11 @@ export function Settings() {
     }
     // The panel draws the URL and the two keys itself; the rest go inside it, after the modules.
     if (g.panel === 'marcarr') {
-      return <MarcarrPanel key="marcarr" draft={draft} set={set} reset={reset}>{fields(g.fields.slice(3))}</MarcarrPanel>;
+      return (
+        <MarcarrPanel key="marcarr" draft={draft} saved={saved} set={set} reset={reset} showKeys={showKeys}>
+          {fields(g.fields.slice(3))}
+        </MarcarrPanel>
+      );
     }
     if (g.panel === 'about') return <About key="about" config={saved} />;
     return (
@@ -289,7 +287,7 @@ export function Settings() {
   return (
     <SettingsShell className={theme === 'dark' ? 't-dark' : 't-light'} sections={SECTIONS} active={current.id}
       onSelect={id => navigate(`/settings${searchWithSection(location.search, id)}`)}
-      dirty={dirty} saving={saving} onSave={save} onDiscard={() => { setError(''); discard(); }}
+      dirty={dirty} saving={saving} onSave={() => save()} onDiscard={() => { setError(''); discard(); }}
       restartRequired={restart} error={failure ? <span id="saveError">{failure}</span> : undefined}>
       {draft && saved && current.groups.map(group)}
       {draft && current.id === 'advanced' && (
@@ -300,6 +298,10 @@ export function Settings() {
           </SettingsCard>
         </SettingsSection>
       )}
+      <UnsavedChangesDialog transaction={leaving} onResolved={() => setLeaving(null)} />
+      <ConfirmDialog open={removingKey} title="Remove the API key?" confirmLabel="Remove key" danger
+        message="Without a key, anyone who can reach Doblarr can use its API, until it restarts and makes a new one."
+        onCancel={() => setRemovingKey(false)} onConfirm={() => { setRemovingKey(false); save(true); }} />
     </SettingsShell>
   );
 }

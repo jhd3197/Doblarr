@@ -1,4 +1,6 @@
 // Settings describe presentation only; values/defaults come from /api/config.
+import { secretForTest } from "@marcarr/settings-kit";
+
 const T = (k, l, h = "") => ({ k, l, h, t: "text" });
 const N = (k, l, h = "") => ({ k, l, h, t: "number" });
 const C = (k, l, o, h = "") => ({ k, l, o, h, t: "choice" });
@@ -355,7 +357,8 @@ function settingsPayload(saved, draft) {
         // A list setting (scene rules, custom voice models) stays a list of objects.
         const list = Array.isArray(before);
         try {
-          val = JSON.parse(raw);
+          // An emptied box is the empty list or dictionary, not a mistake.
+          val = raw.trim() ? JSON.parse(raw) : list ? [] : {};
           const ok = list ? Array.isArray(val) && val.every(x => x && typeof x === "object" && !Array.isArray(x))
             : val && !Array.isArray(val) && typeof val === "object" && Object.values(val).every(x => typeof x === "string");
           if (!ok) throw new Error();
@@ -384,14 +387,21 @@ const TESTS = {
 const at = (doc, dotted) => dotted.split(".").reduce((o, k) => o?.[k], doc);
 
 // What the Test button of the URL field `key` sends: the draft address and the
-// draft secret as it stands. The mask stands for the stored secret (the server
-// fills it in), "" for a cleared one. Null when the field has no test.
-function connectionTest(key, draft) {
+// draft secret, by the kit's rule. A typed secret goes as typed and a cleared
+// one as "". The mask goes as the mask (the browser never holds the stored
+// secret; the server fills it in), and only while the address is the saved
+// one: for a new address it goes as "", so the stored secret stays home
+// (`heldBack`). `relatedKey` is the draft secret, whose change makes an
+// earlier answer stale. Null when the field has no test.
+function connectionTest(key, draft, saved = draft) {
   if (!TESTS[key]) return null;
   const [service, secretKey, name] = TESTS[key];
-  const body = { url: String(at(draft, key) ?? "").trim() };
-  if (secretKey) body[name] = at(draft, secretKey) ?? "";
-  return { service, body };
+  const url = doc => String(at(doc, key) ?? "").trim();
+  const body = { url: url(draft) };
+  if (!secretKey) return { service, body };
+  const secret = at(draft, secretKey) ?? "";
+  body[name] = secretForTest(secret, { savedSecret: at(saved, secretKey) ?? "", draftUrl: body.url, savedUrl: url(saved) });
+  return { service, body, relatedKey: secret, heldBack: MASK.test(secret) && body[name] === "" };
 }
 
 // Marcarr's answer about each module Doblarr needs, as the kit's status rows.
