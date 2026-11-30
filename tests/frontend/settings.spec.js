@@ -199,6 +199,9 @@ test('clearing the API key asks before it leaves the API open', async ({ page })
   await expect(dialog).toHaveCount(0);
   expect(posted).toEqual([]);
   await save(page).click();
+  // Removing the key is destructive: the confirm button is the kit's danger button, not its primary one.
+  await expect(dialog.getByRole('button', { name: 'Remove key' })).toHaveClass(/msk-danger/);
+  await expect(dialog.getByRole('button', { name: 'Remove key' })).not.toHaveClass(/msk-pri/);
   await dialog.getByRole('button', { name: 'Remove key' }).click();
   expect(native).toBe(0);
   await expect(bar(page)).toContainText('All changes saved');
@@ -208,10 +211,10 @@ test('clearing the API key asks before it leaves the API open', async ({ page })
 // Answers POST /api/config/test/<service> in the browser; returns what the page sent.
 async function mockTests(page, answer) {
   const sent = [];
-  await page.route('**/api/config/test/*', route => {
+  await page.route('**/api/config/test/*', async route => {
     const service = route.request().url().split('/').pop();
     sent.push([service, route.request().postDataJSON()]);
-    return route.fulfill(answer(service, sent.at(-1)[1]));
+    return route.fulfill(await answer(service, sent.at(-1)[1]));
   });
   return sent;
 }
@@ -403,10 +406,14 @@ test('About is the kit panel: version, update check, data folder, logs, links an
   }
 
   // GitHub is asked only on the button.
-  await expect(main.locator('#updateStatus')).toHaveText(/only when you press Check/);
+  // The note is the row's hint (the kit's updatesHint), under the button; no status until an answer.
+  const note = row('Updates').locator('.msk-hint', { hasText: 'Asks GitHub for the latest release, only when you press Check.' });
+  await expect(note).toBeVisible();
+  await expect(main.locator('#updateStatus')).toHaveCount(0);
   expect(asked).toBe(0);
   await row('Updates').getByRole('button', { name: 'Check', exact: true }).click();
   await expect(main.locator('#updateStatus')).toHaveText(/Doblarr 9\.0\.0 is available/);
+  await expect(note).toBeVisible();  // the answer does not replace it
   await expect(row('Updates').getByRole('link', { name: 'Release notes' })).toBeVisible();
   answer = { current: '0.1.0', latest: '', status: 'unknown', url: answer.url };
   await row('Updates').getByRole('button', { name: 'Check', exact: true }).click();
@@ -415,8 +422,12 @@ test('About is the kit panel: version, update check, data folder, logs, links an
 
   // The star prompt has the sidebar card's words and remembers the click the same way.
   await expect(row('Links')).toContainText("Please don't forget to star the repo. It's free and helps the project go a long way.");
+  // "Star on GitHub" is the last of the kit's own links, before the sentence.
+  await expect(row('Links').getByRole('link')).toHaveText(['GitHub', 'Issues', 'Documentation', 'Releases', 'Star on GitHub']);
+  await expect(row('Links').getByRole('link', { name: 'Star on GitHub' })).toHaveAttribute('href', 'https://github.com/jhd3197/Doblarr');
+  expect(await page.evaluate(() => localStorage.getItem('doblarr.starNudge.starred'))).toBeNull();
   const popup = page.context().waitForEvent('page');
-  await row('Links').locator('[data-star-go]').click();
+  await row('Links').getByRole('link', { name: 'Star on GitHub' }).click();
   await (await popup).close();
   expect(await page.evaluate(() => localStorage.getItem('doblarr.starNudge.starred'))).toBe('1');
 
@@ -519,29 +530,41 @@ test('the Marcarr section shows the connection, the registration and a pill per 
       places: { status: 'available', enabled: false, state: 'needs_approval', detail: '', install: '',
         effective: 'needs_approval', reason: '', blocked_by: [], degraded_by: [] },
     } } }));
-  const sent = await mockTests(page, () => ({ json: { ok: true, message: 'Connected to Marcarr 0.3.3' } }));
+  let answered = () => {};
+  const held = new Promise(resolve => { answered = resolve; });
+  const sent = await mockTests(page, async () => {
+    await held;  // the first answer waits, to see the button while it does
+    return { json: { ok: true, message: 'Connected to Marcarr 0.3.3' } };
+  });
   await page.goto('/settings?section=marcarr');
-  await expect(page.getByLabel('URL', { exact: true })).toHaveValue('http://marcarr.test:7470');
-  await expect(page.locator('.msk-field').filter({ hasText: 'API key' }).first().locator('.msk-mask')).toHaveText(/^•+$/);
-  await expect(page.locator('.msk-field').filter({ hasText: 'Register key' })).toContainText('Not set');
+  // The panel's three rows carry Doblarr's own labels.
+  await expect(page.locator('.msk-main .msk-label').first()).toHaveText('Marcarr URL');
+  await expect(page.locator('.msk-main .msk-label').nth(1)).toHaveText('Marcarr API key');
+  await expect(page.locator('.msk-main .msk-label').nth(2)).toHaveText('Marcarr register key');
+  await expect(page.getByLabel('Marcarr URL', { exact: true })).toHaveValue('http://marcarr.test:7470');
+  await expect(page.locator('.msk-field').filter({ hasText: 'Marcarr API key' }).locator('.msk-mask')).toHaveText(/^•+$/);
+  await expect(page.locator('.msk-field').filter({ hasText: 'Marcarr register key' })).toContainText('Not set');
   // The register key carries Doblarr's own help text, in the panel's row.
-  await expect(page.locator('.msk-field').filter({ hasText: 'Register key' }))
+  await expect(page.locator('.msk-field').filter({ hasText: 'Marcarr register key' }))
     .toContainText('used to tell Marcarr that Doblarr is connected');
   // The toggle sits inside the panel, after the module rows.
   await expect(page.locator('.msk-main .msk-section')).toHaveCount(1);
   await expect(page.locator('.msk-main .msk-field').last().getByRole('switch', { name: 'Use Marcarr for shots and scenes' })).toBeVisible();
 
-  const url = page.locator('.msk-field').filter({ has: page.getByLabel('URL', { exact: true }) });
+  const url = page.locator('.msk-field').filter({ has: page.getByLabel('Marcarr URL', { exact: true }) });
   await url.getByRole('button', { name: 'Test' }).click();
+  // The field says so itself while the answer is on its way.
+  await expect(url.getByRole('button', { name: 'Testing…' })).toBeDisabled();
+  answered();
   await expect(url.locator('.msk-status')).toHaveText('Connected to Marcarr 0.3.3');
   expect(sent).toEqual([['marcarr', { url: 'http://marcarr.test:7470', api_key: '••••••' }]]);
   // A changed key makes the answer stale; a new address is tested without the stored key.
-  const apiKey = page.locator('.msk-field').filter({ hasText: 'API key' }).first();
+  const apiKey = page.locator('.msk-field').filter({ hasText: 'Marcarr API key' });
   await apiKey.getByRole('button', { name: 'Change' }).click();
   await apiKey.locator('input').fill('another-key');
   await expect(url.locator('.msk-status')).toHaveCount(0);
   await apiKey.getByRole('button', { name: 'Cancel' }).click();
-  await page.getByLabel('URL', { exact: true }).fill('http://marcarr.test:7999');
+  await page.getByLabel('Marcarr URL', { exact: true }).fill('http://marcarr.test:7999');
   await url.getByRole('button', { name: 'Test' }).click();
   await expect(url.locator('.msk-status')).toBeVisible();
   expect(sent.at(-1)).toEqual(['marcarr', { url: 'http://marcarr.test:7999', api_key: '' }]);
@@ -591,9 +614,11 @@ test('a saved listen port asks for a restart, and config keys can be shown', asy
   await page.locator('.msk-field').filter({ hasText: 'Radarr API key' }).getByRole('button', { name: /Change|Set/ }).click();
   await expect(page.getByLabel('Radarr API key', { exact: true })).toBeFocused();
   await expect(page.getByRole('switch', { name: 'Refresh Plex after dubbing', exact: true })).toBeVisible();
-  // The Marcarr panel's labels are its own: the keys go under its help texts.
+  // The Marcarr panel's rows too: the keys go under Doblarr's labels.
   await nav(page).getByRole('button', { name: 'Marcarr' }).click();
   await expect(page.locator('.settings-key')).toHaveText(['marcarr.url', 'marcarr.api_key', 'marcarr.register_key', 'marcarr.use_for_vision']);
+  await expect(page.locator('.msk-label', { hasText: 'Marcarr URL' }).locator('.settings-key')).toHaveText('marcarr.url');
+  await expect(page.locator('.msk-label', { hasText: 'Marcarr register key' }).locator('.settings-key')).toHaveText('marcarr.register_key');
   await nav(page).getByRole('button', { name: 'Translation' }).click();
   await expect(page.getByRole('textbox', { name: 'Names and terminology', exact: true })).toBeVisible();
   await nav(page).getByRole('button', { name: 'Advanced' }).click();
@@ -620,6 +645,7 @@ test('Access says whether a key is set and can make a new one', async ({ page })
   await expect(kitDialog(page)).toHaveCount(0);
   expect(posted).toEqual([]);
   await page.getByRole('button', { name: 'New admin key' }).click();
+  await expect(kitDialog(page).getByRole('button', { name: 'Make new key' })).toHaveClass(/msk-danger/);  // the old key stops working
   await kitDialog(page).getByRole('button', { name: 'Make new key' }).click();
   expect(native).toBe(0);
   await expect(page.locator('.msk-main')).toContainText('An admin key is set.');
@@ -629,4 +655,72 @@ test('Access says whether a key is set and can make a new one', async ({ page })
   await expect(page.locator('.msk-main')).toContainText(key);
   expect(await page.evaluate(() => localStorage.getItem('doblarr_api_key'))).toBe(key);  // this browser stays signed in
   await expect(bar(page)).toContainText('All changes saved');
+});
+
+// The kit takes its accent from --kit-accent, which Doblarr sets to its own red
+// for the whole app (ui/src/styles/base/tokens.css). The kit's default yellow
+// must not show on any control, in either theme.
+const YELLOW = 'rgb(245, 213, 71)';
+for (const [theme, accent, danger] of [
+  ['light', 'rgb(194, 65, 42)', 'rgb(179, 38, 30)'],
+  ['dark', 'rgb(255, 106, 80)', 'rgb(255, 138, 128)'],
+]) {
+  test(`the kit's controls are Doblarr's red in the ${theme} theme, not the kit's yellow`, async ({ page }) => {
+    await mockConfig(page, { web: { api_key: '••••••' } });
+    await page.goto('/settings?section=advanced');
+    await page.locator(`[data-theme-set="${theme}"]`).click();
+    await expect(page.locator('.msk-page')).toHaveClass(new RegExp(`t-${theme}`));
+    // The app's own primary button is the reference: the kit's controls match it.
+    await expect(page.locator('.btn-primary').first()).toHaveCSS('background-color', accent);
+
+    // A toggle that is on, and the focus ring of the control after it.
+    const toggle = page.getByRole('switch', { name: 'Show config keys' });
+    await toggle.click();
+    await expect(toggle).toHaveCSS('background-color', accent);
+    await page.locator('.msk-main input').first().focus();
+    await page.keyboard.press('Tab');
+    const focused = page.locator('.msk-page :focus-visible');
+    await expect(focused).toHaveCSS('outline-style', 'solid');
+    await expect(focused).toHaveCSS('outline-color', accent);
+
+    // The primary button and the unsaved note, once the draft is dirty.
+    await nav(page).getByRole('button', { name: 'Access' }).click();
+    await page.locator('.msk-field').filter({ hasText: 'Paste a key of your own' }).getByRole('button', { name: 'Clear' }).click();
+    await expect(save(page)).toHaveCSS('background-color', accent);
+    await expect(page.locator('.msk-save-dirty')).toHaveCSS('color', accent);
+
+    // Leave, in the unsaved-changes dialog.
+    await page.locator('.navitem[data-page="Library"]').click();
+    const leave = kitDialog(page).getByRole('button', { name: 'Leave' });
+    await expect(leave).toHaveCSS('background-color', accent);
+    await kitDialog(page).getByRole('button', { name: 'Cancel' }).click();
+
+    // The confirm button of a destructive ConfirmDialog is Doblarr's danger red.
+    await save(page).click();
+    const remove = kitDialog(page).getByRole('button', { name: 'Remove key' });
+    await expect(remove).toHaveCSS('background-color', danger);
+
+    // Nothing drawn on the page, the dialog included, has the kit's yellow or resolves an accent to it.
+    const yellow = await page.evaluate(wanted => {
+      const found = [];
+      for (const el of document.querySelectorAll('#app, #app *')) {
+        const style = getComputedStyle(el);
+        const values = ['color', 'background-color', 'border-top-color', 'outline-color', '--kit-accent', '--kit-accent-hover', '--accent']
+          .map(name => style.getPropertyValue(name).trim().toLowerCase());
+        if (values.some(v => v === wanted || v === '#f5d547')) found.push(el.className || el.tagName);
+      }
+      return found;
+    }, YELLOW);
+    expect(yellow).toEqual([]);
+    await kitDialog(page).getByRole('button', { name: 'Cancel' }).click();
+  });
+}
+
+test("the sidebar's star card is coloured with the kit accent", async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#starNudge')).toBeVisible();
+  await expect(page.locator('#starNudge .star-nudge-title span')).toHaveCSS('color', 'rgb(194, 65, 42)');
+  await expect(page.locator('#starNudge')).toHaveCSS('border-top-color', 'color(srgb 0.760784 0.254902 0.164706 / 0.35)');
+  await page.locator('[data-theme-set="dark"]').click();
+  await expect(page.locator('#starNudge .star-nudge-title span')).toHaveCSS('color', 'rgb(255, 106, 80)');
 });
