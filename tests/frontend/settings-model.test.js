@@ -245,15 +245,19 @@ test('a URL test sends the draft address, and the secret by the kit rule', () =>
   const draft = structuredClone(saved);
   const sent = key => { const t = connectionTest(key, draft, saved); return [t.service, t.body]; };
   // The mask stands for the stored key, which the server fills in: the browser never has it.
-  draft.connect.radarr_url = ' http://radarr.test:7878 ';  // spaces around the saved address are not a new one
-  assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),
-    { service: 'radarr', body: { url: 'http://radarr.test:7878', api_key: '••••••' }, relatedKey: '••••••', heldBack: false });
+  // Spaces around the saved address, a trailing slash and the case of the host are not a new address.
+  // The address goes as typed; the server strips it.
+  for (const same of [' http://radarr.test:7878 ', 'http://radarr.test:7878/', 'HTTP://Radarr.Test:7878']) {
+    draft.connect.radarr_url = same;
+    assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),
+      { service: 'radarr', body: { url: same, api_key: '••••••' }, relatedKey: '••••••', heldBack: false });
+  }
   // A new address never gets the stored key: the mask goes as an empty secret.
   draft.connect.radarr_url = 'http://elsewhere.test:7878';
   assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),
     { service: 'radarr', body: { url: 'http://elsewhere.test:7878', api_key: '' }, relatedKey: '••••••', heldBack: true });
-  draft.marcarr.url = 'http://marcarr.test:7470/';
-  assert.deepEqual(sent('marcarr.url'), ['marcarr', { url: 'http://marcarr.test:7470/', api_key: '' }]);
+  draft.marcarr.url = 'http://marcarr.test:7470/other';
+  assert.deepEqual(sent('marcarr.url'), ['marcarr', { url: 'http://marcarr.test:7470/other', api_key: '' }]);
   // A typed key goes as typed, to any address, and nothing is held back.
   draft.connect.radarr_api_key = 'typed';
   assert.deepEqual(connectionTest('connect.radarr_url', draft, saved),

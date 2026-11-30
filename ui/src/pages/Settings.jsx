@@ -93,23 +93,15 @@ const MARCARR_KEYS = { url: 'url', apiKey: 'api_key', registerKey: 'register_key
 
 function MarcarrPanel({ draft, saved, set, reset, showKeys, children }) {
   const { data: st } = useQuery(marcarrQuery);
-  // The panel shows the answer the test returns, but takes "testing" from outside.
-  const [testing, setTesting] = useState(false);
   const values = draft.marcarr || {};
-  // The panel's labels are its own, so a config key goes under the row's help text.
-  const hint = key => {
-    const text = key === 'marcarr.register_key' ? FIELD_BY_KEY[key].h : undefined;
-    return showKeys ? <>{text}<code className="settings-key">{key}</code></> : text;
-  };
+  // Doblarr's own name for each of the panel's rows, with the config key under it as on any field.
+  const label = key => (showKeys ? <>{FIELD_BY_KEY[key].l}<code className="settings-key">{key}</code></> : FIELD_BY_KEY[key].l);
   return (
     <MarcarrConnectionPanel url={values.url || ''} apiKey={values.api_key || ''} registerKey={values.register_key || ''}
       onChange={patch => set('marcarr', Object.fromEntries(Object.entries(patch).map(([k, v]) => [MARCARR_KEYS[k], v])))}
-      onTest={async () => {
-        setTesting(true);
-        try { return await runTest('marcarr.url', draft, saved); } finally { setTesting(false); }
-      }}
-      testing={testing} urlHint={hint('marcarr.url')} apiKeyHint={hint('marcarr.api_key')}
-      registerKeyHint={hint('marcarr.register_key')}
+      onTest={() => runTest('marcarr.url', draft, saved)}
+      urlLabel={label('marcarr.url')} apiKeyLabel={label('marcarr.api_key')} registerKeyLabel={label('marcarr.register_key')}
+      registerKeyHint={FIELD_BY_KEY['marcarr.register_key'].h}
       status={<MarcarrStatus st={st} />} modules={marcarrModules(st)} reset={reset}>
       {children}
     </MarcarrConnectionPanel>
@@ -136,25 +128,23 @@ function About({ config }) {
   return (
     <AboutPanel version={status?.version || 'unknown'} versionHint="This is the version that's running."
       updates={<>
-        <span id="updateStatus" className="msk-hint" data-state={update?.status || ''}>
-          {!update || update === 'checking' ? 'Asks GitHub for the latest release, only when you press Check.'
-            : (UPDATE_TEXT[update.status] || UPDATE_TEXT.unknown)(update)}
-        </span>
+        {update && update !== 'checking' && (
+          <span id="updateStatus" className="msk-hint" data-state={update.status}>
+            {(UPDATE_TEXT[update.status] || UPDATE_TEXT.unknown)(update)}
+          </span>)}
         {update?.status === 'available' && (
           <a className="msk-btn msk-sm" href={update.url} target="_blank" rel="noopener noreferrer">Release notes</a>)}
       </>}
+      updatesHint="Asks GitHub for the latest release, only when you press Check."
       onCheckUpdates={check} checkingUpdates={update === 'checking'}
       dataFolder={workDir} onCopyDataFolder={copyPath}
       // Where the server log goes when no file is named (logging_setup.py).
       logsPath={config.general?.log_file || `${workDir.replace(/[\\/]+$/, '')}/logs/doblarr.log`} onCopyLogs={copyPath}
       links={[{ label: 'GitHub', href: REPO_URL }, { label: 'Issues', href: `${REPO_URL}/issues` },
-        { label: 'Documentation', href: `${REPO_URL}#readme` }, { label: 'Releases', href: `${REPO_URL}/releases` }]}
-      support={<>
-        {/* Its own link, not one of `links`: a click is remembered, as on the sidebar card. */}
-        <a className="msk-btn msk-sm" href={REPO_URL} target="_blank" rel="noopener noreferrer" data-star-go
-          onClick={() => safeSet(STARRED_KEY, '1')}>Star on GitHub</a>
-        <span className="msk-hint">Please don&apos;t forget to star the repo. It&apos;s free and helps the project go a long way.</span>
-      </>} />
+        { label: 'Documentation', href: `${REPO_URL}#readme` }, { label: 'Releases', href: `${REPO_URL}/releases` },
+        // A click is remembered, as on the sidebar card.
+        { label: 'Star on GitHub', href: REPO_URL, onClick: () => safeSet(STARRED_KEY, '1') }]}
+      support={<span className="msk-hint">Please don&apos;t forget to star the repo. It&apos;s free and helps the project go a long way.</span>} />
   );
 }
 
