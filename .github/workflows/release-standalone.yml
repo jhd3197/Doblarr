@@ -85,6 +85,10 @@ jobs:
       ui_path: ui
       ui_package_dir: "."
       ui_build_command: npm ci --no-audit --no-fund && npm run build:ui
+      # Spelled out because the workflow's own detection joins the project dir
+      # and ui_package_dir into "././package-lock.json", and setup-node rejects
+      # any path with a "." or ".." segment. No leading "./" here either.
+      npm_cache_dependency_path: package-lock.json
       ui_dir: doblarr/ui        # the default, spelled out: the server and package-data expect it
       # expected_config stays at its default (true): Doblarr writes its config
       # to $DOBLARR_CONFIG, which is what the packaged launchers set.

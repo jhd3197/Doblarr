@@ -127,6 +127,13 @@ release, and the two cannot fight over `dev`.
   `ui_build_command: npm ci --no-audit --no-fund && npm run build:ui`, so the UI
   is built from the real `package.json` at the repo root, the same way the
   Dockerfile does it. Vite writes `ui/dist`.
+- `npm_cache_dependency_path: package-lock.json`: the npm cache path is passed
+  explicitly. Left empty, the reusable workflow detects it as
+  `${project_dir}/${ui_package_dir}/package-lock.json`, which with
+  `ui_package_dir: "."` is `././package-lock.json`, and `actions/setup-node`
+  rejects any path with a `.` or `..` segment (`Relative pathing '.' and '..' is
+  not allowed`). An explicit value is used as given, so only the root lockfile
+  is passed. Drop it once the reusable workflow normalizes those paths.
 - `DOBLARR_CONFIG`: when no `-c` is given, Doblarr reads and writes its config at
   `$DOBLARR_CONFIG`, else `config.yaml` in the current directory. This stays. It
   is what makes the packaged launchers work: they set it to `config/config.yaml`
