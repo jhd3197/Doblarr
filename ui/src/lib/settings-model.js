@@ -3,7 +3,7 @@ const T = (k, l, h = "") => ({ k, l, h, t: "text" });
 const N = (k, l, h = "") => ({ k, l, h, t: "number" });
 const C = (k, l, o, h = "") => ({ k, l, o, h, t: "choice" });
 const B = (k, l, h = "") => C(k, l, ["On", "Off"], h);
-// A secret comes back masked and is only sent when a new one was typed.
+// A secret comes back masked; a new one is sent when typed, and "" after Clear.
 const S = (k, l, h = "") => ({ k, l, h, t: "secret" });
 const U = (k, l, h = "") => ({ k, l, h, t: "url" });
 const P = (k, l, h = "") => ({ k, l, h, t: "path" });
@@ -33,16 +33,16 @@ const SECTIONS = [
     { ...C("dub.target_locale", "Target locale", [""], "Regional variety of the dub target (identity, wording and track title); Auto follows the target language. Voice accent is set separately."), emptyLabel: "Auto (from language)" },
     N("dub.audition_lines", "Audition lines", "Short audio samples selected across speakers and scenes."),
   ])]),
-  // The kit's AuthPanel heads this section; the field below sets a key of your own.
-  tab("access", "Access", [{ ...group("Access", []), panel: "access" }, group("Your own key", [
+  // Drawn by the kit's AuthPanel, with the field for a key of your own inside it.
+  tab("access", "Access", [{ ...group("Access", [
     S("web.api_key", "API key", "Paste a key of your own instead of a generated one. This browser keeps working with it."),
-  ])]),
-  // The first group is drawn by the kit's MarcarrConnectionPanel, with the module status.
+  ]), panel: "access" }]),
+  // Drawn by the kit's MarcarrConnectionPanel: the first three are its own rows
+  // (with its labels and hints), the rest follow the module status inside it.
   tab("marcarr", "Marcarr", [{ ...group("Marcarr", [U("marcarr.url", "Marcarr URL"), S("marcarr.api_key", "Marcarr API key"),
-    S("marcarr.register_key", "Marcarr register key", "Optional. A key with only Marcarr's apps:register scope, used to tell Marcarr that Doblarr is connected. Blank uses the API key.")]),
-  panel: "marcarr" }, group("Shots and scenes", [
+    S("marcarr.register_key", "Marcarr register key", "Optional. A key with only Marcarr's apps:register scope, used to tell Marcarr that Doblarr is connected. Blank uses the API key."),
     B("marcarr.use_for_vision", "Use Marcarr for shots and scenes", "The visual pass reads camera cuts and scenes from Marcarr when it has analysed the same file, and works them out here otherwise."),
-  ])]),
+  ]), panel: "marcarr" }]),
   tab("connections", "Connections", [
     group("Radarr & Sonarr", [U("connect.radarr_url", "Radarr URL"),
       S("connect.radarr_api_key", "Radarr API key"), U("connect.sonarr_url", "Sonarr URL"),
@@ -270,6 +270,8 @@ const SECTIONS = [
     R(T("web.host", "Host")), R(N("web.port", "Port")),
     R(P("general.log_file", "Log file")),
   ])]),
+  // Always last: version, links, update status and the star prompt. Nothing to save.
+  tab("about", "About", [{ ...group("About", []), panel: "about" }]),
 ];
 
 // Flat lookup of every settings field by its config key.
@@ -346,8 +348,8 @@ function settingsPayload(saved, draft) {
       if (same(raw, before)) continue;
       const f = FIELD_BY_KEY[`${section}.${key}`];
       let val = raw;
-      // A masked or emptied secret keeps the stored one: it is never sent.
-      if (f?.t === "secret" && (!raw || MASK.test(raw))) continue;
+      // A masked secret keeps the stored one: it is never sent. "" (Clear) is.
+      if (f?.t === "secret" && MASK.test(raw)) continue;
       if (f?.t === "list" && typeof raw === "string") val = raw.split(",").map(x => x.trim()).filter(Boolean);
       if (f?.t === "json" && typeof raw === "string") {
         // A list setting (scene rules, custom voice models) stays a list of objects.
@@ -369,22 +371,47 @@ function settingsPayload(saved, draft) {
   return { payload, restart };
 }
 
+// Each service URL with a Test button: the service POST /api/config/test/<service>
+// knows it by, its secret's config key, and the name the secret travels under.
+const TESTS = {
+  "connect.radarr_url": ["radarr", "connect.radarr_api_key", "api_key"],
+  "connect.sonarr_url": ["sonarr", "connect.sonarr_api_key", "api_key"],
+  "connect.plex_url": ["plex", "connect.plex_token", "token"],
+  "voicebox.base_url": ["voicebox"],
+  "voicestudio.base_url": ["voicestudio", "voicestudio.api_key", "api_key"],
+  "marcarr.url": ["marcarr", "marcarr.api_key", "api_key"],
+};
+const at = (doc, dotted) => dotted.split(".").reduce((o, k) => o?.[k], doc);
+
+// What the Test button of the URL field `key` sends: the draft address and the
+// draft secret as it stands. The mask stands for the stored secret (the server
+// fills it in), "" for a cleared one. Null when the field has no test.
+function connectionTest(key, draft) {
+  if (!TESTS[key]) return null;
+  const [service, secretKey, name] = TESTS[key];
+  const body = { url: String(at(draft, key) ?? "").trim() };
+  if (secretKey) body[name] = at(draft, secretKey) ?? "";
+  return { service, body };
+}
+
 // Marcarr's answer about each module Doblarr needs, as the kit's status rows.
-// Blocked: it cannot run. Degraded: it runs without an input it can do without
-// (scenes without subtitles). Off: turned off on purpose.
+// Pending: asked for, waiting for approval in Marcarr. Blocked: it cannot run.
+// Degraded: it runs without an input it can do without (scenes without
+// subtitles). Off: turned off on purpose.
 function marcarrModules(status) {
   return Object.entries(status?.modules || {}).map(([name, m]) => {
     const blocked = m.blocked_by || [], without = m.degraded_by || [];
     const degraded = m.enabled && (m.effective === "degraded" || without.length > 0);
     const off = (m.effective || m.state || m.status) === "off" && !blocked.length;
-    const state = !m.enabled ? (off ? "off" : "blocked") : degraded ? "degraded"
-      : m.effective === "effective" ? "effective" : "on";
+    const pending = !m.enabled && [m.state, m.effective].includes("needs_approval");
+    const state = pending ? "pending" : !m.enabled ? (off ? "off" : "blocked") : degraded ? "degraded" : "on";
     // Marcarr's reason names the steps; the lists are the fallback when it sends none.
-    const why = m.reason || m.detail || (!m.enabled && blocked.length ? `Needs ${blocked.join(", ")}` : "")
+    const why = m.reason || m.detail || (pending ? "Waiting for approval in Marcarr" : "")
+      || (!m.enabled && blocked.length ? `Needs ${blocked.join(", ")}` : "")
       || (degraded && without.length ? `Runs without ${without.join(", ")}` : "");
     const reason = [(!m.enabled || degraded) && why, m.install].filter(Boolean).join(" · ");
     return { name, status: state, reason };
   });
 }
 
-export { SECTIONS, FIELD_BY_KEY, settingsPayload, marcarrModules, PLAN_FIELDS, isBoolField, applyLanguageOptions, applyDeviceOptions, deviceChoices };
+export { SECTIONS, FIELD_BY_KEY, settingsPayload, connectionTest, marcarrModules, PLAN_FIELDS, isBoolField, applyLanguageOptions, applyDeviceOptions, deviceChoices };

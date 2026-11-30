@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { settleDialog, useDialog } from '../lib/dialogs.js';
+import { initialTheme } from '../lib/storage.js';
 
 // Mounted once in the shell. A native modal <dialog>: focus stays inside,
 // Escape cancels, and focus returns to whatever opened it.
@@ -18,9 +19,11 @@ function OpenDialog({ dialog }) {
     inputRef.current?.select();
     return () => opener?.focus?.();
   }, []);
+  // The host sits outside the shell, so the dialog carries the theme tokens itself.
+  const [theme] = useState(() => document.getElementById('app')?.dataset.theme || initialTheme());
   const submit = e => { e.preventDefault(); settleDialog(dialog.kind === 'prompt' ? value : true); };
   return (
-    <dialog ref={ref} className="modal-dialog" id="appDialog" aria-labelledby="appDialogTitle"
+    <dialog ref={ref} className="app modal-dialog" data-theme={theme} id="appDialog" aria-labelledby="appDialogTitle"
       onCancel={e => { e.preventDefault(); settleDialog(); }}
       onClick={e => { if (e.target === e.currentTarget) settleDialog(); }}>
       <form className="panel modal-card" onSubmit={submit}>
