@@ -30,6 +30,17 @@
     --muted: color-mix(in srgb, var(--color-text) 70%, transparent);
     --panel: var(--color-neutral-100);
   }
+  /* The settings kit's accent (toggles, primary buttons, focus rings, dialogs)
+     and the sidebar's star card: Doblarr's red in both themes. Named on the
+     kit's page and dialog backdrop as well, where the kit sets its defaults. */
+  .app, .app .msk-page, .app .msk-dialog-backdrop {
+    --kit-accent: var(--color-accent-fill);
+    --kit-accent-hover: var(--color-accent-700);
+    --kit-accent-contrast: var(--color-on-accent);
+    --kit-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
+    --kit-danger: var(--danger);
+    --kit-danger-contrast: var(--color-bg);
+  }
   .app[data-theme="dark"] {
     --color-bg: #191817; --color-surface: #232120; --color-text: #f2f0ef;
     --color-accent: #ff6a50; --color-accent-700: #ff8f7c;
